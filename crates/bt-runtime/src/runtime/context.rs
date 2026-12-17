@@ -2,7 +2,16 @@
 use super::report_context::FinalReportProjection;
 use super::support::*;
 use super::*;
+use bt_context::{SystemPromptBuilder, SystemPromptInput};
+use bt_core::{BelltowerError, InstructionDocument};
 use std::time::Instant;
+
+#[derive(Clone, Debug)]
+pub struct SessionPrompt {
+    pub prompt: String,
+    pub core_prompt: InstructionDocument,
+    pub provider_overlay: Option<InstructionDocument>,
+}
 
 pub(super) fn related_context_message(message: &RelatedSessionMessage) -> Message {
     let text = if message.requests_reply() {
@@ -248,30 +257,75 @@ impl BelltowerRuntime {
         Ok(docs)
     }
 
-    #[must_use]
-    pub fn core_prompt_document(&self, tools: &[ToolSpec]) -> bt_core::InstructionDocument {
-        self.instructions.core_prompt(!tools.is_empty())
-    }
-
-    pub fn plan_for_prompt(
+    /// Build the same prompt for token planning and execution. Manual
+    /// compaction has no admitted turn or per-turn delegation allowance.
+    pub async fn session_prompt(
         &self,
-        session_id: SessionId,
-        branch_id: BranchId,
+        session: &SessionRecord,
+        branch: BranchId,
+        turn: Option<TurnId>,
         tools: &[ToolSpec],
-    ) -> Result<Option<PlanInspection>> {
-        if tools.iter().any(|tool| tool.name == "plan") {
-            self.current_plan(session_id, branch_id)
-        } else {
-            Ok(None)
-        }
-    }
+        instructions: &[InstructionDocument],
+    ) -> Result<SessionPrompt> {
+        let connection = self.connection(&session.connection_id).ok_or_else(|| {
+            BelltowerError::InvalidState(format!(
+                "connection `{}` not found",
+                session.connection_id
+            ))
+        })?;
+        let core_prompt = self.instructions.core_prompt(!tools.is_empty());
+        let provider_overlay = self.instructions.provider_overlay(&connection.provider);
 
-    #[must_use]
-    pub fn provider_prompt_overlay(
-        &self,
-        provider_family: &str,
-    ) -> Option<bt_core::InstructionDocument> {
-        self.instructions.provider_overlay(provider_family)
+        let surfaces = if tools.is_empty() {
+            vec![]
+        } else {
+            self.workspace().validation(&session.project_root).await?
+        };
+        let plan = if tools.iter().any(|tool| tool.name == "plan") {
+            self.current_plan(session.session_id, branch)?
+        } else {
+            None
+        };
+        let mut prompt = SystemPromptBuilder::build_with_validation(
+            SystemPromptInput {
+                session,
+                provider_family: &connection.provider,
+                core_prompt: &core_prompt,
+                provider_overlay: provider_overlay.as_ref(),
+                instructions,
+                plan: plan.as_ref(),
+                tools,
+            },
+            &surfaces,
+        );
+
+        if let Some(turn) = turn {
+            let model = session
+                .model_id
+                .as_deref()
+                .unwrap_or(&connection.default_model);
+            prompt.push_str(&format!("\n\nYou are {model} on connection {} for this turn. Earlier replies can come from other models. Verify their claims against the work.", connection.id));
+
+            if let Some(previous) = self.preceding_turn_model(session.session_id, branch, turn)?
+                && previous != model
+            {
+                prompt.push_str(&format!(" The preceding turn used {previous}."));
+            }
+
+            if session.parent_session_id.is_some()
+                && tools.iter().any(|tool| tool.name == "spawn_agent")
+            {
+                let remaining = self.remaining_descendants(session.session_id)?;
+                prompt.push_str(&format!(
+                    "\nAt turn start, your remaining delegation allowance is {remaining}. Each new agent in your subtree uses one place."
+                ));
+            }
+        }
+        Ok(SessionPrompt {
+            prompt,
+            core_prompt,
+            provider_overlay,
+        })
     }
 
     pub(super) fn prepare_turn_context_with_options(

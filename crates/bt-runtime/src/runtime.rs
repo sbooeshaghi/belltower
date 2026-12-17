@@ -39,6 +39,7 @@ mod budget;
 mod cancellation;
 mod chat;
 mod context;
+pub use context::SessionPrompt;
 mod control_plane;
 mod images;
 mod inspection;

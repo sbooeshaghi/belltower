@@ -5,9 +5,8 @@ mod terminal;
 mod turn_watchdog;
 
 use super::{
-    AppState, build_app, build_session_system_prompt_with_provenance, build_tool_registry,
-    queue_message_input, raw_sse_payload, run_resumed_approval_turn, status_for_error,
-    write_auth_token,
+    AppState, build_app, build_tool_registry, queue_message_input, raw_sse_payload,
+    run_resumed_approval_turn, status_for_error, write_auth_token,
 };
 use axum::response::sse::{Event, Sse};
 use axum::routing::{get, post};
@@ -3231,7 +3230,8 @@ async fn settings_and_budget_updates_preserve_explicit_branch_provenance_across_
 
 #[tokio::test]
 async fn compact_route_runs_runtime_owned_compaction() {
-    let server = spawn_server(BelltowerConfig::from_embedded().expect("config")).await;
+    let mock = spawn_mock_compaction_provider().await;
+    let server = spawn_server(config_for_mock_provider(&mock.base_url)).await;
     let client = Client::new();
 
     let created: CreateSessionResponse = server
@@ -3240,7 +3240,7 @@ async fn compact_route_runs_runtime_owned_compaction() {
             execution: None,
             approval_mode: None,
             project_root: server.project_root.clone(),
-            connection_id: ConnectionId::new("openai"),
+            connection_id: ConnectionId::new("local"),
             model_id: Some("o4-mini".to_owned()),
             tool_mode: None,
             display_name: Some("compact-demo".to_owned()),
@@ -3355,6 +3355,39 @@ async fn compact_route_runs_runtime_owned_compaction() {
         }
         _ => unreachable!("matched context compacted event"),
     }
+    assert!(event.turn_id.is_none());
+    let api = api_client(&server);
+    let id = created.session.session_id;
+    api.send_message(
+        id,
+        &SendMessageRequest {
+            branch_id: created.branch.branch_id,
+            message: Message::text(Role::User, "Continue after compaction"),
+        },
+    )
+    .await
+    .unwrap();
+    settle(&api, id).await;
+    let after = server.runtime.all_events(id).unwrap();
+    let provenance = after
+        .iter()
+        .find_map(|e| match &e.payload {
+            EventPayload::TurnInstructionProvenanceRecorded { provenance } => Some(provenance),
+            _ => None,
+        })
+        .expect("first turn after manual compaction");
+    let prompt = &provenance.rendered_system_prompt;
+    assert!(prompt.contains("for this turn."));
+    assert!(after.iter().any(|e| matches!(&e.payload,
+        EventPayload::TurnContextManifestRecorded { manifest }
+            if manifest.turn_id == provenance.turn_id
+                && manifest.system_prompt.char_count == prompt.chars().count() as u64)));
+    let requests = mock.requests.as_ref().unwrap().lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0]["messages"][0]["content"].as_str(),
+        Some(prompt.as_str())
+    );
 }
 
 #[tokio::test]
@@ -8682,16 +8715,26 @@ async fn built_system_prompt_includes_runtime_context_instructions_and_plan() {
         .await
         .expect("instructions");
 
-    let built_prompt = build_session_system_prompt_with_provenance(
-        &state,
-        &session,
-        branch.branch_id,
-        &tool_specs,
-        &instructions,
-    )
-    .await
-    .expect("prompt");
+    let built_prompt = state
+        .runtime
+        .session_prompt(&session, branch.branch_id, None, &tool_specs, &instructions)
+        .await
+        .expect("prompt");
     let prompt = &built_prompt.prompt;
+    assert!(!prompt.contains("for this turn."));
+    let admitted = state
+        .runtime
+        .session_prompt(
+            &session,
+            branch.branch_id,
+            Some(bt_core::TurnId::new()),
+            &tool_specs,
+            &instructions,
+        )
+        .await
+        .unwrap();
+    let turn_facts = admitted.prompt.strip_prefix(prompt).expect("shared prompt");
+    assert!(turn_facts.contains("for this turn."));
 
     assert!(std::path::Path::new(&built_prompt.core_prompt.source).ends_with("prompts/00-core.md"));
     assert_eq!(
@@ -8722,15 +8765,11 @@ async fn built_system_prompt_includes_runtime_context_instructions_and_plan() {
     assert!(prompt.contains("Active plan:"));
     assert!(prompt.contains("Read Cargo.toml"));
 
-    let chat = build_session_system_prompt_with_provenance(
-        &state,
-        &session,
-        branch.branch_id,
-        &[],
-        &instructions,
-    )
-    .await
-    .expect("conversation prompt");
+    let chat = state
+        .runtime
+        .session_prompt(&session, branch.branch_id, None, &[], &instructions)
+        .await
+        .expect("conversation prompt");
     assert!(std::path::Path::new(&chat.core_prompt.source).ends_with("prompts/00-conversation.md"));
     assert_eq!(
         chat.core_prompt.body,
@@ -8761,15 +8800,17 @@ async fn built_system_prompt_includes_runtime_context_instructions_and_plan() {
         .await
         .unwrap();
     assert_eq!(inspected.output["inspection"], saved.output["inspection"]);
-    let resumed = build_session_system_prompt_with_provenance(
-        &state,
-        &session,
-        branch.branch_id,
-        &tools.specs(),
-        &instructions,
-    )
-    .await
-    .unwrap();
+    let resumed = state
+        .runtime
+        .session_prompt(
+            &session,
+            branch.branch_id,
+            None,
+            &tools.specs(),
+            &instructions,
+        )
+        .await
+        .unwrap();
     assert!(!resumed.prompt.contains("- `plan`"));
     assert!(!resumed.prompt.contains("Active plan:"));
     assert!(!resumed.prompt.contains("Read Cargo.toml"));

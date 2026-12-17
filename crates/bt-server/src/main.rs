@@ -28,7 +28,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::Engine;
-use bt_context::{SystemPromptBuilder, SystemPromptInput, summarize_messages};
+use bt_context::summarize_messages;
 #[cfg(test)]
 use bt_core::Message;
 use bt_core::{
@@ -1240,14 +1240,11 @@ async fn compact_session(
     };
     let tool_specs = tools.specs();
     let system_prompt = Some(
-        build_session_system_prompt(
-            &state,
-            &session,
-            branch.branch_id,
-            &tool_specs,
-            &instructions,
-        )
-        .await?,
+        state
+            .runtime
+            .session_prompt(&session, branch.branch_id, None, &tool_specs, &instructions)
+            .await?
+            .prompt,
     );
     let prepared =
         state
@@ -2624,79 +2621,6 @@ fn status_for_error(error: &bt_core::BelltowerError) -> StatusCode {
         ErrorClass::Unsupported => StatusCode::NOT_IMPLEMENTED,
         ErrorClass::Storage | ErrorClass::Runtime => StatusCode::INTERNAL_SERVER_ERROR,
     }
-}
-
-#[derive(Clone, Debug)]
-#[allow(dead_code)]
-struct BuiltSessionSystemPrompt {
-    prompt: String,
-    core_prompt: bt_core::InstructionDocument,
-    provider_overlay: Option<bt_core::InstructionDocument>,
-}
-
-async fn build_session_system_prompt(
-    state: &AppState,
-    session: &bt_core::SessionRecord,
-    branch_id: bt_core::BranchId,
-    tools: &[bt_core::ToolSpec],
-    instructions: &[bt_core::InstructionDocument],
-) -> Result<String, ApiError> {
-    Ok(
-        build_session_system_prompt_with_provenance(state, session, branch_id, tools, instructions)
-            .await?
-            .prompt,
-    )
-}
-
-async fn build_session_system_prompt_with_provenance(
-    state: &AppState,
-    session: &bt_core::SessionRecord,
-    branch_id: bt_core::BranchId,
-    tools: &[bt_core::ToolSpec],
-    instructions: &[bt_core::InstructionDocument],
-) -> Result<BuiltSessionSystemPrompt, ApiError> {
-    let connection = state
-        .runtime
-        .connection(&session.connection_id)
-        .ok_or_else(|| {
-            bt_core::BelltowerError::InvalidState(format!(
-                "connection `{}` not found",
-                session.connection_id
-            ))
-        })?;
-    let core_prompt = state.runtime.core_prompt_document(tools);
-    let provider_overlay = state.runtime.provider_prompt_overlay(&connection.provider);
-
-    let surfaces = if tools.is_empty() {
-        vec![]
-    } else {
-        state
-            .runtime
-            .workspace()
-            .validation(&session.project_root)
-            .await?
-    };
-    let prompt = SystemPromptBuilder::build_with_validation(
-        SystemPromptInput {
-            session,
-            provider_family: &connection.provider,
-            core_prompt: &core_prompt,
-            provider_overlay: provider_overlay.as_ref(),
-            instructions,
-            plan: state
-                .runtime
-                .plan_for_prompt(session.session_id, branch_id, tools)?
-                .as_ref(),
-            tools,
-        },
-        &surfaces,
-    );
-
-    Ok(BuiltSessionSystemPrompt {
-        prompt,
-        core_prompt,
-        provider_overlay,
-    })
 }
 
 #[cfg(test)]
