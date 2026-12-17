@@ -109,11 +109,14 @@ pub fn read_secret(prompt: &str) -> io::Result<String> {
         output,
         restore_mode,
     };
-    execute!(
-        input.output,
-        EnableBracketedPaste,
-        crossterm::style::Print(prompt)
-    )?;
+    // Legacy Windows consoles deliver pasted text as regular key events.
+    // Raw mode is required above. Only paste framing is optional.
+    if let Err(error) = execute!(input.output, EnableBracketedPaste)
+        && error.kind() != io::ErrorKind::Unsupported
+    {
+        return Err(error);
+    }
+    execute!(input.output, crossterm::style::Print(prompt))?;
     let mut value = String::new();
     loop {
         match event::read()? {
