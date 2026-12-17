@@ -1293,11 +1293,207 @@ fn write_tool_calls_render_live_and_commit_sequentially() {
     assert!(!committed_second.contains("a.txt"));
 }
 
+async fn stalled_host(app: &mut ChatApp) -> tokio::net::TcpListener {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    app.client = BelltowerClient::new_with_auth_token(
+        format!("http://{}/", listener.local_addr().unwrap())
+            .parse()
+            .unwrap(),
+        "fixture-token",
+    )
+    .unwrap();
+    app.stream_retry_at = Some(Instant::now() + Duration::from_secs(30));
+    listener
+}
+
+async fn accept_read(listener: &tokio::net::TcpListener) -> (String, tokio::net::TcpStream) {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let (mut socket, _) = listener.accept().await.unwrap();
+    let mut lines = BufReader::new(&mut socket).lines();
+    let request = lines.next_line().await.unwrap().unwrap();
+    assert!(request.starts_with("GET "), "{request}");
+    while !lines.next_line().await.unwrap().unwrap().is_empty() {}
+    (
+        request.split_whitespace().nth(1).unwrap().to_owned(),
+        socket,
+    )
+}
+
+#[tokio::test]
+async fn editing_during_initial_load_cannot_answer_an_unseen_question() {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let mut app = test_app();
+        let host = stalled_host(&mut app).await;
+        let sid = app.session_id;
+        app.load_initial_transcript();
+        // Hold both transcript pages open until after editing.
+        let mut pages = vec![];
+        for _ in 0..5 {
+            let (path, mut socket) = accept_read(&host).await;
+            if path.contains("/page?") {
+                pages.push(socket);
+            } else {
+                respond_json(
+                    &mut socket,
+                    &json!({"sessions":[],"session_id":sid,
+                    "branches":[],"connections":[],"default_connection":"local"}),
+                )
+                .await;
+            }
+        }
+        app.poll_background().await.unwrap();
+        app.handle_paste("keep");
+        app.send_input().await.unwrap();
+        app.handle_paste(" my draft");
+        app.poll_background().await.unwrap();
+        assert_eq!(app.composer.input, "keep my draft");
+        assert!(app.event_stream.is_none());
+        for mut socket in pages {
+            respond_json(
+                &mut socket,
+                &json!({"session_id":sid,"branch_id":app.branch_id,
+                "last_seq_id":12,"messages":[],"commands":[],"has_more_before":false}),
+            )
+            .await;
+        }
+        let (path, mut socket) = accept_read(&host).await;
+        assert!(path.ends_with("/queue"));
+        app.send_input().await.unwrap();
+        respond_json(&mut socket, &json!({"inspection":question_queue(&app)})).await;
+        while app.opening_chat() {
+            app.poll_background().await.unwrap();
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(app.last_event_id, Some(12));
+        assert!(app.question_panel_is_active());
+        assert_eq!(app.selected_question_choice(), None);
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(app.selected_question_choice().as_deref(), Some("a"));
+        assert_eq!(
+            app.handle_key(KeyEvent {
+                kind: KeyEventKind::Repeat,
+                ..enter
+            }),
+            None
+        );
+        assert_eq!(app.handle_key(enter), Some(ChatAction::Send));
+        assert!(app.pending_send.is_none());
+        assert_eq!(
+            app.bottom_shell.chat_before_question.unwrap().input,
+            "keep my draft"
+        );
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn stalled_refreshes_and_model_check_leave_the_draft_editable() {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let mut app = test_app();
+        let host = stalled_host(&mut app).await;
+        app.setup.active = true;
+        app.setup.local = true;
+        app.last_refresh = Instant::now() - super::FALLBACK_REFRESH_INTERVAL;
+        app.start_idle_refresh();
+        app.poll_background().await.unwrap();
+        app.handle_paste("first");
+        app.send_input().await.unwrap();
+        let mut held = std::collections::BTreeMap::new();
+        for _ in 0..6 {
+            let (path, socket) = accept_read(&host).await;
+            assert!(held.insert(path, socket).is_none());
+        }
+        let sid = app.session_id;
+        for path in [
+            "sessions".to_string(),
+            "connections".into(),
+            format!("sessions/{sid}/branches"),
+            format!("sessions/{sid}/events"),
+            format!("sessions/{sid}/queue"),
+            "models/connections/local".into(),
+        ] {
+            assert!(held.contains_key(&format!("/{path}")), "{path}");
+        }
+        app.start_idle_refresh();
+        app.poll_background().await.unwrap();
+        // A completed but unconsumed response would open setup for the original draft.
+        respond_json(
+            held.get_mut("/models/connections/local").unwrap(),
+            &json!({"connections":[]}),
+        )
+        .await;
+        app.handle_key(KeyEvent::new(KeyCode::Char('!'), KeyModifiers::NONE));
+        assert_eq!(app.composer.input, "first!");
+        // Even undoing the edit must not revive the original Enter.
+        app.handle_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+        assert_eq!(app.composer.input, "first");
+        app.poll_background().await.unwrap();
+        assert!(app.pending_send.is_none() && app.setup.requested.is_none());
+
+        // A collaborator answers while a stale GET could still show the old question.
+        let mut queue = question_queue(&app);
+        app.apply_queue_inspection(queue.clone());
+        app.handle_paste("my answer");
+        let call_id = queue.pending_inputs[0].call_id.clone();
+        respond_json(
+            held.get_mut(&format!("/sessions/{sid}/queue")).unwrap(),
+            &json!({"inspection":queue}),
+        )
+        .await;
+        app.apply_stream_event(event(
+            11,
+            EventPayload::ToolExecutionFinished {
+                call_id: call_id.clone(),
+                tool_name: "ask".into(),
+                result: ToolResultEnvelope {
+                    images: vec![],
+                    call_id,
+                    tool_name: "ask".into(),
+                    is_error: false,
+                    output: json!({}),
+                    duration_ms: None,
+                },
+            },
+        ));
+        app.poll_background().await.unwrap();
+        let (path, mut socket) = accept_read(&host).await;
+        assert_eq!(path, format!("/sessions/{sid}/queue"));
+        assert_eq!(
+            app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            None
+        );
+        app.send_input().await.unwrap();
+        assert_eq!(app.composer.input, "my answer");
+        assert!(app.pending_send.is_none());
+        queue.pending_inputs.clear();
+        queue.runtime_state = SessionRuntimeState::Working;
+        respond_json(&mut socket, &json!({"inspection":queue})).await;
+        while app.question_panel_is_active() {
+            app.poll_background().await.unwrap();
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(app.composer.input, "first");
+        assert_eq!(app.composer.kill_buffer, "my answer");
+        // Switch while metadata and fallback snapshots are still outstanding.
+        app.switch_session(SessionId::new());
+        app.handle_paste("other chat");
+        drop(held);
+        app.poll_refreshes().await;
+        assert_eq!(app.composer.input, "other chat");
+        assert!(app.queue_inspection.is_none() && app.pending_send.is_none());
+        app.switch_session(sid);
+        assert_eq!(app.composer.input, "first");
+    })
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 async fn first_send_checks_the_selected_model_against_the_host_inventory() {
     use ConnectionModelSource::{Discovered, Fallback};
     use ConnectionReadinessState::*;
-    use tokio::io::{AsyncBufReadExt, BufReader};
 
     let (_, inventories, ..) = sample_operator_surface_matrix();
     let inventory = inventories
@@ -1351,26 +1547,14 @@ async fn first_send_checks_the_selected_model_against_the_host_inventory() {
         app.connection_model = Some(selected.into());
         app.setup.local = true;
         app.setup.active = true;
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        app.client = BelltowerClient::new_with_auth_token(
-            format!("http://{}/", listener.local_addr().unwrap())
-                .parse()
-                .unwrap(),
-            "fixture-token",
-        )
-        .unwrap();
-        let host = async {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut lines = BufReader::new(&mut socket).lines();
-            assert!(
-                lines
-                    .next_line()
-                    .await
-                    .unwrap()
-                    .unwrap()
-                    .starts_with("GET /models/connections/chatgpt ")
-            );
-            while !lines.next_line().await.unwrap().unwrap().is_empty() {}
+        app.queue_refresh_requested = false;
+        let host = stalled_host(&mut app).await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            app.handle_paste("first draft");
+            app.send_input().await.unwrap();
+            assert_eq!(app.composer.input, "first draft");
+            let (path, mut socket) = accept_read(&host).await;
+            assert_eq!(path, "/models/connections/chatgpt");
             respond_json(
                 &mut socket,
                 &bt_protocol::ConnectionModelsResponse {
@@ -1378,13 +1562,35 @@ async fn first_send_checks_the_selected_model_against_the_host_inventory() {
                 },
             )
             .await;
-        };
-        let (allowed, ()) = tokio::time::timeout(Duration::from_secs(5), async {
-            tokio::join!(app.model_ready_to_send(), host)
+            while app.pending_send.is_none() && app.setup.requested.is_none() {
+                app.poll_background().await.unwrap();
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(app.pending_send.is_some(), ready, "{state:?} {selected}");
+            if ready {
+                let (mut socket, _) = host.accept().await.unwrap();
+                let body: bt_protocol::SendMessageRequest = capture_request_body(&mut socket).await;
+                assert!(body.message.text_parts().eq(["first draft"]));
+                respond_json(
+                    &mut socket,
+                    &SendMessageResponse {
+                        session_id: app.session_id,
+                        branch_id: app.branch_id,
+                        outcome: SendMessageOutcome::Dispatched,
+                    },
+                )
+                .await;
+                while app.pending_send.is_some() {
+                    app.poll_send_completion().await.unwrap();
+                    tokio::task::yield_now().await;
+                }
+                assert!(app.composer.input.is_empty());
+            } else {
+                assert_eq!(app.composer.input, "first draft");
+            }
         })
         .await
         .unwrap();
-        assert_eq!(allowed, ready, "{state:?} {selected}");
         assert_eq!(app.setup.requested, (!ready).then_some("model"));
     }
 }
@@ -2559,10 +2765,29 @@ fn approval_menu_uses_canonical_queue_inspection() {
         app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
     }
     assert_eq!(app.handle_key(enter), Some(ChatAction::DenyLastPending));
-    // Another participant resolved this request. The provider reused its call ID.
+    // An old resolution must not suppress a later request with the same call ID.
+    let resolution = || EventPayload::ToolApprovalResolved {
+        call_id: call_id.clone(),
+        tool_name: "shell".into(),
+        request_fingerprint: None,
+        resolution: None,
+        decision: super::ApprovalDecision::Denied {
+            decided_at: OffsetDateTime::UNIX_EPOCH,
+            decided_by: "peer".into(),
+            reason: None,
+            scope: super::ApprovalScope::Once,
+            source: bt_core::ApprovalDecisionSource::Human,
+        },
+    };
+    app.apply_stream_event(event(8, resolution()));
+    assert_eq!(app.handle_key(enter), Some(ChatAction::DenyLastPending));
+    // Another participant resolved the displayed request. Wait for the queue.
+    app.apply_stream_event(event(10, resolution()));
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    assert_eq!(app.handle_key(enter), None);
     app.handle_paste("/status");
     let mut replacement = app.queue_inspection.clone().unwrap();
-    replacement.pending_approvals[0].request_seq += 1;
+    replacement.pending_approvals[0].request_seq = 11;
     app.apply_queue_inspection(replacement.clone());
     app.apply_queue_inspection(replacement);
     let panel = lines_to_text(&render_bottom_panel(&app).lines);
@@ -2728,8 +2953,11 @@ fn question_panel_uses_canonical_queue_inspection() {
     let panel = render_bottom_panel(&app);
     let text = lines_to_text(&panel.lines);
     assert_eq!(panel.kind, BottomSurfaceKind::Question);
-    assert!(text.contains("Question 1/1"));
+    assert!(text.contains("Use ↑/↓"));
     assert!(text.contains("Pick a mode"));
+    assert!(!text.contains("› 1.  fast"));
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    let text = lines_to_text(&render_bottom_panel(&app).lines);
     assert!(text.contains("› 1.  fast"));
     assert!(text.contains("2.  safe"));
     assert!(text.contains("enter to submit answer"));
@@ -2817,7 +3045,10 @@ fn question_choice_selection_uses_arrow_keys() {
         }],
     });
 
-    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    let down = KeyEvent::new(KeyCode::Down, KeyModifiers::NONE);
+    app.handle_key(down);
+    assert_eq!(app.selected_question_choice().as_deref(), Some("fast"));
+    app.handle_key(down);
 
     let panel = render_bottom_panel(&app);
     let text = lines_to_text(&panel.lines);
@@ -2858,6 +3089,9 @@ async fn question_drafts_stay_with_the_displayed_prompt() {
     app.flush_pending_escape_prefix_if_expired(
         Instant::now() + ESCAPE_PREFIX_TIMEOUT + Duration::from_millis(1),
     );
+    app.send_input().await.unwrap();
+    assert!(app.pending_send.is_none());
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
     app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
     app.handle_paste("my answer");
     app.apply_queue_inspection(queue.clone());

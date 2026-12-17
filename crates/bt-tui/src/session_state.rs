@@ -1,21 +1,135 @@
 use super::*;
 
+type Read<T> = Option<JoinHandle<Result<T, String>>>;
+
+struct Metadata {
+    sessions: Vec<SessionRecord>,
+    connections: Vec<ConnectionDescriptor>,
+    branches: Vec<BranchRecord>,
+}
+
+async fn load_metadata(client: &BelltowerClient, session: SessionId) -> Result<Metadata, String> {
+    let (sessions, connections, branches) = tokio::try_join!(
+        client.list_sessions(),
+        client.connections(),
+        client.branches(session),
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(Metadata {
+        sessions: sessions.sessions,
+        connections: connections.connections,
+        branches: branches.branches,
+    })
+}
+
+// Each slot belongs to one displayed session and branch. Only reads are
+// cancelled on navigation. Writes keep their normal acknowledgement paths.
+#[derive(Default)]
+pub(super) struct PendingReads {
+    initial: Read<(LoadedTranscript, SessionQueueInspection, Metadata)>,
+    retry_at: Option<Instant>,
+    pub(super) submitted_draft: Option<String>,
+    metadata: Read<Metadata>,
+    queue: Read<SessionQueueInspection>,
+    prompt_stale: bool,
+    fallback: Read<Vec<EventEnvelope>>,
+}
+
+fn cancel<T>(slot: &mut Read<T>) {
+    if let Some(task) = slot.take() {
+        task.abort();
+    }
+}
+
+impl Drop for PendingReads {
+    fn drop(&mut self) {
+        cancel(&mut self.initial);
+        cancel(&mut self.metadata);
+        cancel(&mut self.queue);
+        cancel(&mut self.fallback);
+    }
+}
+
+async fn finished<T>(slot: &mut Read<T>) -> Option<Result<T, String>> {
+    if !slot.as_ref()?.is_finished() {
+        return None;
+    }
+    Some(
+        slot.take()?
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|r| r),
+    )
+}
+
 impl ChatApp {
-    pub(super) async fn load_initial_transcript(&mut self) -> Result<(), Box<dyn Error>> {
-        let transcript =
-            load_full_transcript(self.client.clone(), self.session_id, self.branch_id).await?;
-        self.install_transcript(transcript);
-        self.rebuild_committed_history_from_transcript();
-        self.refresh_queue_cache(true).await?;
-        if self.last_metadata_refresh.elapsed() >= METADATA_REFRESH_INTERVAL {
-            self.refresh_metadata().await?;
+    pub(super) fn opening_chat(&self) -> bool {
+        self.reads.initial.is_some() || self.reads.retry_at.is_some()
+    }
+
+    pub(super) fn load_initial_transcript(&mut self) {
+        let (client, session, branch) = (self.client.clone(), self.session_id, self.branch_id);
+        self.reads.retry_at = None;
+        self.reads.initial = Some(tokio::spawn(async move {
+            let (transcript, metadata) = tokio::try_join!(
+                load_full_transcript(client.clone(), session, branch),
+                load_metadata(&client, session),
+            )?;
+            let queue = client
+                .session_queue(session)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok((transcript, queue.inspection, metadata))
+        }));
+    }
+
+    pub(super) async fn poll_initial_transcript(&mut self) -> Result<(), Box<dyn Error>> {
+        if self.reads.retry_at.is_some_and(|at| Instant::now() >= at) {
+            self.load_initial_transcript();
+        }
+        let Some(result) = finished(&mut self.reads.initial).await else {
+            return Ok(());
+        };
+        let submitted = self.reads.submitted_draft.take();
+        match result {
+            Ok((transcript, queue, metadata)) => {
+                self.install_transcript(transcript);
+                self.rebuild_committed_history_from_transcript();
+                self.apply_queue_inspection(queue);
+                self.queue_refresh_requested = false;
+                self.last_queue_refresh = Instant::now();
+                self.apply_metadata(metadata);
+                // Never reinterpret an early Enter as an answer or approval.
+                if self.prompt_seq().is_none() && submitted.as_ref() == Some(&self.composer.input) {
+                    self.send_input().await?;
+                }
+            }
+            Err(error) => {
+                self.reads.retry_at = Some(Instant::now() + FALLBACK_REFRESH_INTERVAL);
+                self.show_error(format!(
+                    "Could not load chat: {error}. Retrying. Draft kept."
+                ));
+            }
         }
         Ok(())
     }
 
-    pub(super) async fn refresh_metadata(&mut self) -> Result<(), Box<dyn Error>> {
-        let listed_sessions = self.client.list_sessions().await?.sessions;
-        self.update_session_list(listed_sessions);
+    pub(super) fn invalidate_metadata(&mut self) {
+        cancel(&mut self.reads.metadata);
+        self.last_metadata_refresh = Instant::now() - METADATA_REFRESH_INTERVAL;
+    }
+
+    pub(super) fn refresh_metadata(&mut self) {
+        if self.reads.metadata.is_none() && !self.opening_chat() {
+            let (client, session) = (self.client.clone(), self.session_id);
+            self.reads.metadata = Some(tokio::spawn(async move {
+                load_metadata(&client, session).await
+            }));
+        }
+    }
+
+    fn apply_metadata(&mut self, metadata: Metadata) {
+        self.update_session_list(metadata.sessions);
         let current_session = self
             .sessions
             .iter()
@@ -26,7 +140,7 @@ impl ChatApp {
             self.tool_mode = session.tool_mode;
             self.project_root = session.project_root.to_string();
         }
-        self.connections = self.client.connections().await?.connections;
+        self.connections = metadata.connections;
         self.connection_model = current_session
             .as_ref()
             .and_then(|session| session.model_id.clone())
@@ -36,9 +150,8 @@ impl ChatApp {
                     .find(|connection| connection.id == self.connection_id)
                     .map(|connection| connection.default_model.clone())
             });
-        self.branches = self.client.branches(self.session_id).await?.branches;
+        self.branches = metadata.branches;
         self.last_metadata_refresh = Instant::now();
-        Ok(())
     }
 
     pub(super) fn update_session_list(&mut self, mut listed_sessions: Vec<SessionRecord>) {
@@ -55,6 +168,8 @@ impl ChatApp {
     }
 
     pub(super) fn apply_session_metadata(&mut self, session: SessionRecord) {
+        self.invalidate_metadata();
+        self.setup.cancel_check();
         self.connection_id = session.connection_id.clone();
         self.tool_mode = session.tool_mode;
         self.project_root = session.project_root.to_string();
@@ -79,19 +194,81 @@ impl ChatApp {
             .collect();
     }
 
-    pub(super) async fn refresh_queue_cache(&mut self, force: bool) -> Result<(), Box<dyn Error>> {
-        if !force
-            && (!self.queue_refresh_requested
-                || self.last_queue_refresh.elapsed() < QUEUE_REFRESH_INTERVAL)
+    pub(super) fn start_idle_refresh(&mut self) {
+        if self.opening_chat() || self.pending_session_load.is_some() || self.has_pending_request()
         {
-            return Ok(());
+            return;
         }
+        if self.last_metadata_refresh.elapsed() >= METADATA_REFRESH_INTERVAL {
+            self.refresh_metadata();
+        }
+        if self.reads.fallback.is_none()
+            && self.event_stream.is_none()
+            && self.last_refresh.elapsed() >= FALLBACK_REFRESH_INTERVAL
+        {
+            let (client, session, cursor) =
+                (self.client.clone(), self.session_id, self.last_event_id);
+            // Consume committed events from the same cursor as SSE, never a
+            // transcript page head that can jump over chunks or turn boundaries.
+            self.reads.fallback = Some(tokio::spawn(async move {
+                client
+                    .session_events(session, cursor)
+                    .await
+                    .map(|page| page.events)
+                    .map_err(|e| e.to_string())
+            }));
+        }
+    }
 
-        let response = self.client.session_queue(self.session_id).await;
-        self.last_queue_refresh = Instant::now();
-        self.apply_queue_inspection(response?.inspection);
-        self.queue_refresh_requested = false;
-        Ok(())
+    pub(super) async fn poll_refreshes(&mut self) {
+        if let Some(result) = finished(&mut self.reads.fallback).await {
+            self.last_refresh = Instant::now();
+            match result {
+                Ok(events) => {
+                    for event in events {
+                        self.apply_stream_event(event);
+                    }
+                }
+                Err(error) if self.event_stream.is_none() => {
+                    self.show_error(format!("refresh failed: {error}"))
+                }
+                Err(_) => {}
+            }
+        }
+        if let Some(result) = finished(&mut self.reads.metadata).await {
+            self.last_metadata_refresh = Instant::now();
+            match result {
+                Ok(metadata) => self.apply_metadata(metadata),
+                Err(error) => self.show_error(format!("refresh failed: {error}")),
+            }
+        }
+        if let Some(result) = finished(&mut self.reads.queue).await {
+            // A newer stream event or decision supersedes the in-flight snapshot.
+            if !self.queue_refresh_requested {
+                self.last_queue_refresh = Instant::now();
+                match result {
+                    Ok(inspection) => self.apply_queue_inspection(inspection),
+                    Err(error) => {
+                        self.request_queue_refresh();
+                        self.show_error(format!("queue refresh failed: {error}"));
+                    }
+                }
+            }
+        }
+        if self.reads.queue.is_none()
+            && self.queue_refresh_requested
+            && self.last_queue_refresh.elapsed() >= QUEUE_REFRESH_INTERVAL
+        {
+            let (client, session) = (self.client.clone(), self.session_id);
+            self.queue_refresh_requested = false;
+            self.reads.queue = Some(tokio::spawn(async move {
+                client
+                    .session_queue(session)
+                    .await
+                    .map(|page| page.inspection)
+                    .map_err(|e| e.to_string())
+            }));
+        }
     }
 
     pub(super) fn request_queue_refresh(&mut self) {
@@ -99,11 +276,40 @@ impl ChatApp {
     }
 
     pub(super) fn request_queue_refresh_now(&mut self) {
+        cancel(&mut self.reads.queue);
         self.queue_refresh_requested = true;
         self.last_queue_refresh = Instant::now() - QUEUE_REFRESH_INTERVAL;
     }
 
+    // Resolution events identify a call, not its request sequence. A later
+    // request may already reuse that call ID in a newer queue snapshot.
+    pub(super) fn prompt_resolved(&mut self, call: &ToolCallId, seq: Option<i64>) {
+        if self
+            .pending_approvals
+            .iter()
+            .map(|p| (&p.call_id, p.request_seq))
+            .chain(
+                self.pending_inputs
+                    .iter()
+                    .map(|p| (&p.call_id, p.request_seq)),
+            )
+            .any(|(id, requested)| id == call && seq.is_none_or(|n| n > requested))
+        {
+            self.reads.prompt_stale = true;
+            self.bottom_shell.prompt_selection = None;
+        }
+        self.request_queue_refresh_now();
+    }
+
+    pub(super) fn waiting_for_prompt_refresh(&mut self) -> bool {
+        if self.reads.prompt_stale {
+            self.show_notice("Request resolved. Refreshing the queue…");
+        }
+        self.reads.prompt_stale
+    }
+
     pub(super) fn apply_queue_inspection(&mut self, inspection: SessionQueueInspection) {
+        self.reads.prompt_stale = false;
         let previous_prompt = self.prompt_seq();
         let question = self.pending_inputs.first().map(|p| p.request_seq);
         self.pending_approvals = inspection
@@ -121,10 +327,8 @@ impl ChatApp {
         self.queue_inspection = Some(inspection);
         let prompt = self.prompt_seq();
         if previous_prompt != prompt {
-            // Only an initial question can preselect a choice. Enter alone
-            // must never approve a tool or answer a replacement question.
-            self.bottom_shell.prompt_selection =
-                (previous_prompt.is_none() && self.pending_approvals.is_empty()).then_some(0);
+            // An Enter already in flight must never choose an unseen answer or approval.
+            self.bottom_shell.prompt_selection = None;
         }
         if question != self.pending_inputs.first().map(|p| p.request_seq) {
             self.change_question_draft(!self.pending_inputs.is_empty());

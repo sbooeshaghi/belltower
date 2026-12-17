@@ -397,7 +397,7 @@ fn render_question_surface(
     let selected = app.bottom_shell.prompt_selection;
     let header =
         if !pending.choices.is_empty() && selected.is_none() && app.composer.input.is_empty() {
-            Line::from("Question changed. Use ↑/↓ or type an answer.")
+            Line::from("Use ↑/↓ or type an answer.")
         } else {
             Line::styled(
                 "Question 1/1 (1 unanswered)",

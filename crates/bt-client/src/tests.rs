@@ -35,6 +35,43 @@ use tempfile::NamedTempFile;
 use tokio::net::TcpListener;
 use url::Url;
 
+#[tokio::test(start_paused = true)]
+async fn stalled_host_bounds_interactive_reads_only() {
+    // TCP connects to the listener, but the host sends no HTTP response.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let client = BelltowerClient::new_with_auth_token(url, "test").unwrap();
+    let id = SessionId::new();
+    let connection = ConnectionId::new("local");
+    let window = super::INTERACTIVE_READ_TIMEOUT * 2;
+    let (startup, queue, page, provider) = tokio::time::timeout(window, async {
+        tokio::join!(
+            client.connections(),
+            client.session_queue(id),
+            client.branch_messages_page(id, BranchId::new(), None, 10),
+            client.connection_model_inventory(&connection),
+        )
+    })
+    .await
+    .expect("interactive requests must time out");
+    for error in [
+        startup.unwrap_err(),
+        queue.unwrap_err(),
+        page.unwrap_err(),
+        provider.unwrap_err(),
+    ] {
+        assert!(matches!(error, ClientError::Http(error) if error.is_timeout()));
+    }
+
+    tokio::select! {
+        _ = client.stream_events(id, None) => panic!("SSE timed out"),
+        _ = client.export_session(id, "jsonl") => panic!("export timed out"),
+        _ = client.download_task_trace(id) => panic!("trace download timed out"),
+        _ = client.clear_session_queue(id) => panic!("mutation timed out"),
+        _ = tokio::time::sleep(window) => {}
+    }
+}
+
 #[tokio::test]
 async fn stream_events_parses_sse_envelopes() {
     async fn stream() -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {

@@ -653,6 +653,7 @@ struct ChatApp {
     /// The "Running <label> …" detail currently shown for the queue front,
     /// so completion only clears a status this queue actually set.
     command_task_detail: Option<String>,
+    reads: session_state::PendingReads,
     pending_session_load: Option<JoinHandle<std::result::Result<LoadedSessionState, String>>>,
     pending_resume_command_raw_input: Option<String>,
     pending_shell_command: Option<String>,

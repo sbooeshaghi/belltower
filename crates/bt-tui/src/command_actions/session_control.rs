@@ -435,6 +435,9 @@ impl ChatApp {
         scope: ApprovalScope,
         raw_input: Option<&str>,
     ) -> Result<(), Box<dyn Error>> {
+        if self.waiting_for_prompt_refresh() {
+            return Ok(());
+        }
         if self.pending_approval.is_some() {
             self.enqueue_command_feedback(
                 raw_input,
@@ -778,6 +781,8 @@ impl ChatApp {
     pub(crate) fn reset_transcript_view_state(&mut self) {
         // A selection may have loaded in the background while the old stream
         // advanced. Reconnect from the selected transcript's own cursor.
+        self.reads = Default::default();
+        self.setup.cancel_check();
         self.stop_event_stream();
         self.last_event_id = None;
         self.stream_retry_at = None;

@@ -77,6 +77,7 @@ impl ChatApp {
             pending_commands: VecDeque::new(),
             command_chain_tail: None,
             command_task_detail: None,
+            reads: Default::default(),
             pending_session_load: None,
             pending_resume_command_raw_input: None,
             pending_shell_command: None,
