@@ -12,7 +12,6 @@ use bt_core::{
     SessionBundleArtifactMode, SessionId, StartupTrace, config_dir, config_path,
     persist_connection_default_model, persist_default_connection, persist_web_search_backend,
 };
-use bt_models::LocalModelManager;
 use bt_protocol::{CreateSessionRequest, SendMessageOutcome, SendMessageRequest};
 use bt_providers::connection_supported;
 use bt_readiness::{
@@ -2268,56 +2267,32 @@ async fn resolve_local_model_selection(
     requested: Option<String>,
     non_interactive: bool,
 ) -> Result<(String, Option<ModelBackendDescriptor>)> {
-    let backend = LocalModelManager::from_config(config)?
-        .backend_for_endpoint(&connection.base_url)
-        .await;
-    let (backend_label, models) = backend
-        .as_ref()
-        .map(|backend| (backend.label.as_str(), backend.available_models.as_slice()))
-        .unwrap_or(("configured local backend", &[]));
-    let model = if let Some(model) = requested {
-        let trimmed = model.trim();
-        if trimmed.is_empty() {
-            return Err(BelltowerError::Config("model cannot be empty".to_owned()));
-        }
-        if !models.is_empty() && !models.iter().any(|name| name == trimmed) {
-            return Err(BelltowerError::Config(format!(
-                "model `{trimmed}` is not available on {backend_label}; choose one of: {}",
-                models.join(", ")
-            )));
-        }
-        trimmed.to_owned()
-    } else if models.is_empty() {
-        println!(
-            "No local models were detected. Keeping `{}` as the default model.",
-            connection.default_model
-        );
-        connection.default_model.clone()
-    } else {
-        let recommended_index = models
-            .iter()
-            .position(|model| model == &connection.default_model)
-            .unwrap_or(0);
-        if non_interactive {
-            let selected = &models[recommended_index];
-            if selected != &connection.default_model {
-                println!(
-                    "Configured local model `{}` is not available. Using `{selected}` instead.",
-                    connection.default_model
-                );
+    let (model, backend) =
+        bt_readiness::local_model_selection(config, connection, requested.as_deref()).await?;
+    if requested.is_none() {
+        match &backend {
+            Some(found) if !found.available_models.is_empty() => {
+                if !non_interactive {
+                    let models = &found.available_models;
+                    let index = setup_menu::choose(
+                        "Choose a model",
+                        &found.label,
+                        models,
+                        models.iter().position(|name| name == &model).unwrap_or(0),
+                        true,
+                    )?;
+                    return Ok((models[index].clone(), backend));
+                }
+                if model != connection.default_model {
+                    println!(
+                        "Configured local model `{}` is not available. Using `{model}` instead.",
+                        connection.default_model
+                    );
+                }
             }
-            selected.clone()
-        } else {
-            let index = setup_menu::choose(
-                "Choose a model",
-                backend_label,
-                models,
-                recommended_index,
-                true,
-            )?;
-            models[index].clone()
+            _ => println!("No local models were detected. Keeping `{model}` as the default model."),
         }
-    };
+    }
     Ok((model, backend))
 }
 

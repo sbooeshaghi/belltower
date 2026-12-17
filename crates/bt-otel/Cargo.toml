@@ -11,10 +11,12 @@ publish = false
 [dependencies]
 bt-core = { version = "0.1.0", path = "../bt-core" }
 bt-protocol = { version = "0.1.0", path = "../bt-protocol" }
-camino.workspace = true
 opentelemetry-proto.workspace = true
 prost.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 time.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+camino.workspace = true

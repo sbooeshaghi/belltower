@@ -824,6 +824,34 @@ fn augment_local_probe(
     }
 }
 
+/// Setup can retain a model while the backend is offline. Once an inventory
+/// exists, validate explicit selections and prefer the configured default.
+pub async fn local_model_selection(
+    config: &BelltowerConfig,
+    connection: &ConnectionDescriptor,
+    requested: Option<&str>,
+) -> Result<(String, Option<ModelBackendDescriptor>)> {
+    let backend = discover_local_backend(config, &connection.base_url).await?;
+    let model = requested.unwrap_or(&connection.default_model).trim();
+    if model.is_empty() {
+        return Err(BelltowerError::Config("model cannot be empty".into()));
+    }
+    if let Some(found) = &backend
+        && !found.available_models.is_empty()
+        && !found.available_models.iter().any(|name| name == model)
+    {
+        if requested.is_some() {
+            return Err(BelltowerError::Config(format!(
+                "model `{model}` is not available on {}; choose one of: {}",
+                found.label,
+                found.available_models.join(", ")
+            )));
+        }
+        return Ok((found.available_models[0].clone(), backend));
+    }
+    Ok((model.to_owned(), backend))
+}
+
 async fn discover_local_backend(
     config: &BelltowerConfig,
     endpoint: &Url,

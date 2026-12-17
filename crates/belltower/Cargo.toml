@@ -17,19 +17,15 @@ bt-eval = { version = "0.1.0", path = "../bt-eval" }
 bt-auth = { version = "0.1.0", path = "../bt-auth" }
 bt-client = { version = "0.1.0", path = "../bt-client" }
 bt-core = { version = "0.1.0", path = "../bt-core" }
-bt-models = { version = "0.1.0", path = "../bt-models" }
 bt-protocol = { version = "0.1.0", path = "../bt-protocol" }
 bt-providers = { version = "0.1.0", path = "../bt-providers" }
 bt-readiness = { version = "0.1.0", path = "../bt-readiness" }
 bt-session = { version = "0.1.0", path = "../bt-session" }
 bt-tui = { version = "0.1.0", path = "../bt-tui" }
-base64.workspace = true
 clap.workspace = true
-rand.workspace = true
 reqwest.workspace = true
 rpassword.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
 tokio.workspace = true
 toml.workspace = true
 url.workspace = true
