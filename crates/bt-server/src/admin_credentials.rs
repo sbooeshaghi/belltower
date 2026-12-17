@@ -108,6 +108,10 @@ async fn change(
     let scope = body.remove("if_scope");
     let action = match (action.as_str(), body.len(), body.get("key")) {
         ("set", 1, Some(key)) => KeyAction::Set(kind, &id, key),
+        ("connect", 1, Some(key)) if kind == KeyKind::Model => {
+            KeyAction::ConnectModel(&id, Some(key))
+        }
+        ("connect", 0, _) if kind == KeyKind::Model => KeyAction::ConnectModel(&id, None),
         ("allow", 0, _) => KeyAction::Allow(kind, &id),
         ("disconnect", 0, _) => KeyAction::Disconnect(kind, &id),
         ("test", 0, _) => KeyAction::Test(kind, &id),

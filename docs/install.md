@@ -179,7 +179,7 @@ belltower
 ```
 
 Choose **openrouter** when creating a chat. For OpenAI search, use `openai` in the two web commands.
-Saving a key does not test it. Use `belltower credentials test model openrouter` to check model access. The search check, `belltower credentials test search exa`, runs a one-result search and may incur a charge. If the provider denies access, check the key’s permissions, repeat the corresponding connect command above and test again.
+Model setup and `belltower provider connect` check available no-charge endpoints before replacing a key. Use `belltower credentials test model openrouter` to check a key saved through the account or settings pages. The search check, `belltower credentials test search exa`, runs a one-result search and may incur a charge. If the provider denies access, check the key’s permissions, repeat the corresponding connect command above and test again.
 
 Use **Settings → API keys** in the signed-in app or `belltower credentials` in a terminal. For browser access, use a host link and sign in with ORCID.
 If your key has OpenAI alpha access, enable `openai_alpha` in `config.toml` to search for snippets and read numbered passages.

@@ -304,13 +304,7 @@ async fn observe_remote_catalog(
             return Ok((probe, source, models));
         }
         Ok(Err(BelltowerError::ProviderCatalogHttp(status)))
-            if matches!(status, 403 | 404 | 405 | 501)
-                && !connection.default_model.trim().is_empty()
-                && matches!(
-                    connection.provider_profile(),
-                    "openai-compatible" | "anthropic"
-                )
-                && connection.base_url.host_str() != Some("api.anthropic.com") =>
+            if matches!(status, 403 | 404 | 405 | 501) && allows_unlisted_model(connection) =>
         {
             (
                 ConnectionReadinessState::CatalogUnavailable,
@@ -342,6 +336,15 @@ async fn observe_remote_catalog(
         status: format!("{status}{source_suffix}"),
     };
     Ok((probe, None, Vec::new()))
+}
+
+fn allows_unlisted_model(connection: &ConnectionDescriptor) -> bool {
+    !connection.default_model.trim().is_empty()
+        && matches!(
+            connection.provider_profile(),
+            "openai-compatible" | "anthropic"
+        )
+        && connection.base_url.host_str() != Some("api.anthropic.com")
 }
 
 fn remote_model_discovery_probe(

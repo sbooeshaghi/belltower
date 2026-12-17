@@ -27,6 +27,7 @@ pub enum KeyAction<'a> {
     Allow(KeyKind, &'a str),
     Disconnect(KeyKind, &'a str),
     Set(KeyKind, &'a str, &'a str),
+    ConnectModel(&'a str, Option<&'a str>),
     Remove(KeyKind, &'a str),
     Test(KeyKind, &'a str),
 }
@@ -367,6 +368,7 @@ async fn manage_configured(
             );
         }
         KeyAction::Custom(_) => unreachable!(),
+        KeyAction::ConnectModel(id, _) => (KeyKind::Model, id),
         #[cfg(target_os = "macos")]
         KeyAction::Unlock(kind, id) => (kind, id),
         KeyAction::Status(kind, id)
@@ -386,6 +388,33 @@ async fn manage_configured(
         return Err(KeyError::ApprovalMismatch);
     }
     let destination = destination.filter(|_| bt_auth::account::active().is_some());
+    let (action, tested) = if let KeyAction::ConnectModel(id, key) = action {
+        if key.is_some() && destination.is_none() && (!writable || target.descriptor.account_only())
+        {
+            return Err(KeyError::ReadOnly);
+        }
+        let current;
+        let candidate = match key {
+            Some(key) => key,
+            None => {
+                current = resolver
+                    .resolve_fresh(&target.descriptor)
+                    .await
+                    .map_err(|_| KeyError::Unavailable)?
+                    .filter(|credential| credential.kind == CredentialKind::ApiKey)
+                    .ok_or(KeyError::Missing)?;
+                &current.secret
+            }
+        };
+        let tested = check_model_key_for_setup(&target.descriptor, candidate).await?;
+        let action = match key {
+            Some(key) => KeyAction::Set(KeyKind::Model, id, key),
+            None => KeyAction::Status(KeyKind::Model, id),
+        };
+        (action, Some(tested))
+    } else {
+        (action, None)
+    };
     match action {
         KeyAction::Allow(..) | KeyAction::Disconnect(..) => {
             let change = if matches!(action, KeyAction::Allow(..)) {
@@ -460,9 +489,34 @@ async fn manage_configured(
                 .map_err(|_| KeyError::ProbeFailed)??;
             return Ok(json!({ "credential": row(&target, &stored_ids()?)?, "tested": true }));
         }
+        KeyAction::ConnectModel(..) => unreachable!(),
         KeyAction::Custom(_) | KeyAction::List | KeyAction::Status(_, _) => {}
     }
-    Ok(json!({ "credential": row(&target, &stored_ids()?)? }))
+    let public = row(&target, &stored_ids()?)?;
+    Ok(match tested {
+        Some(tested) => json!({ "credential": public, "tested": tested }),
+        None => json!({ "credential": public }),
+    })
+}
+
+/// Check a candidate before storage. Restricted or anonymous model lists can
+/// leave access unverified. Only an explicit chat message tests inference.
+pub async fn check_model_key_for_setup(
+    connection: &ConnectionDescriptor,
+    key: &str,
+) -> Result<bool, KeyError> {
+    if !valid_key(key) {
+        return Err(KeyError::Invalid);
+    }
+    match tokio::time::timeout(TEST_TIMEOUT, test_model_key(connection, key))
+        .await
+        .map_err(|_| KeyError::ProbeFailed)?
+    {
+        Ok(()) => Ok(true),
+        Err(KeyError::ProbeUnsupported) => Ok(false),
+        Err(KeyError::AccessDenied(403)) if super::allows_unlisted_model(connection) => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 async fn test_model_key(connection: &ConnectionDescriptor, key: &str) -> Result<(), KeyError> {
@@ -482,6 +536,7 @@ async fn test_model_key(connection: &ConnectionDescriptor, key: &str) -> Result<
     if profile == "anthropic" {
         request = request.header("anthropic-version", "2023-06-01");
     }
+    let mut public_catalog = false;
     if profile != "openrouter" {
         // Some compatible endpoints serve their inventory publicly. A successful
         // authenticated GET only distinguishes a key if anonymous access is denied.
@@ -492,10 +547,12 @@ async fn test_model_key(connection: &ConnectionDescriptor, key: &str) -> Result<
             .await
             .map_err(|_| KeyError::ProbeFailed)?
             .status();
-        if anonymous.is_success() {
-            return Err(KeyError::ProbeUnsupported);
-        }
-        if !matches!(anonymous.as_u16(), 401 | 403) {
+        public_catalog = anonymous.is_success();
+        if !public_catalog
+            && !matches!(anonymous.as_u16(), 401 | 403)
+            && !(super::allows_unlisted_model(connection)
+                && matches!(anonymous.as_u16(), 404 | 405 | 501))
+        {
             return Err(KeyError::ProbeFailed);
         }
     }
@@ -510,6 +567,14 @@ async fn test_model_key(connection: &ConnectionDescriptor, key: &str) -> Result<
         .map_err(|_| KeyError::ProbeFailed)?;
     if matches!(response.status().as_u16(), 401 | 403) {
         return Err(KeyError::AccessDenied(response.status().as_u16()));
+    }
+    if super::allows_unlisted_model(connection)
+        && matches!(response.status().as_u16(), 404 | 405 | 501)
+    {
+        return Err(KeyError::ProbeUnsupported);
+    }
+    if public_catalog && response.status().is_success() {
+        return Err(KeyError::ProbeUnsupported);
     }
     if !response.status().is_success() {
         return Err(KeyError::ProbeFailed);
