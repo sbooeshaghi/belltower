@@ -199,10 +199,9 @@ pub struct CommittedBudgetCheckpoint {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CommittedBudgetConfiguration {
-    pub cleared: Option<(bt_core::EventEnvelope, i64)>,
+    pub cleared: Vec<(bt_core::EventEnvelope, i64)>,
     pub configuration_seq_id: i64,
-    pub cancellation_seq_id: Option<i64>,
-    pub exhausted: bool,
+    pub cancellation: Option<(bt_core::EventEnvelope, i64)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -65,7 +65,11 @@ async fn agent_reply_retains_the_original_branch_edge_after_default_changes() {
             child_branch.branch_id,
             None,
             false,
-            Some("message destination".to_owned()),
+            Some(bt_context::BranchSummary {
+                summary: "message destination".to_owned(),
+                files_read: vec![],
+                files_modified: vec![],
+            }),
         )
         .expect("non-default child branch");
 
@@ -120,7 +124,11 @@ async fn agent_reply_retains_the_original_branch_edge_after_default_changes() {
             parent_branch.branch_id,
             None,
             true,
-            Some("new parent default".to_owned()),
+            Some(bt_context::BranchSummary {
+                summary: "new parent default".to_owned(),
+                files_read: vec![],
+                files_modified: vec![],
+            }),
         )
         .expect("activate alternate parent branch");
     let answer = child_tools

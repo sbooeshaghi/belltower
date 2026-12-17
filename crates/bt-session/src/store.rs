@@ -1117,20 +1117,13 @@ impl SqliteSessionStore {
         Ok(())
     }
 
-    pub fn create_branch_with_event_and_default(
-        &mut self,
-        branch: &BranchRecord,
-        event: &EventEnvelope,
-    ) -> Result<i64> {
-        let committed = self.fork_branch(branch, event.clone(), true)?;
-        Ok(committed.last().expect("fork records branch creation").1)
-    }
-
     pub fn fork_branch(
         &mut self,
         branch: &BranchRecord,
         created: EventEnvelope,
         activate: bool,
+        files_read: Vec<String>,
+        files_modified: Vec<String>,
     ) -> Result<Vec<(EventEnvelope, i64)>> {
         if created.session_id != branch.session_id || created.branch_id != branch.branch_id {
             return Err(BelltowerError::InvalidState(
@@ -1150,6 +1143,28 @@ impl SqliteSessionStore {
             ));
         }
         events.push(created);
+        let branch_id = branch.branch_id;
+        if let Some(summary) = &branch.summary {
+            events.push(EventEnvelope::new(
+                branch.session_id,
+                branch_id,
+                SpanKind::Chain,
+                EventPayload::BranchSummarized {
+                    branch_id,
+                    summary: summary.clone(),
+                    files_read,
+                    files_modified,
+                },
+            ));
+        }
+        if activate {
+            events.push(EventEnvelope::new(
+                branch.session_id,
+                branch_id,
+                SpanKind::Chain,
+                EventPayload::BranchActivated { branch_id },
+            ));
+        }
         let tx = self.connection.transaction().map_err(storage_error)?;
         Self::insert_branch_in_tx(&tx, branch)?;
         let mut committed = Vec::with_capacity(events.len());
@@ -1375,16 +1390,11 @@ impl SqliteSessionStore {
     pub fn commit_budget_configuration(
         &mut self,
         configuration: &EventEnvelope,
-        cancellation: &EventEnvelope,
     ) -> Result<CommittedBudgetConfiguration> {
-        if configuration.session_id != cancellation.session_id
-            || configuration.branch_id != cancellation.branch_id
-            || !matches!(
-                &configuration.payload,
-                EventPayload::BudgetConfigured { .. }
-            )
-            || !matches!(&cancellation.payload, EventPayload::SessionCancelled { .. })
-        {
+        if !matches!(
+            &configuration.payload,
+            EventPayload::BudgetConfigured { .. }
+        ) {
             return Err(BelltowerError::InvalidState(
                 "budget configuration transition contains inconsistent events".to_owned(),
             ));
@@ -1400,34 +1410,30 @@ impl SqliteSessionStore {
             ));
         }
         let configuration_seq_id = Self::append_event_in_tx(&tx, configuration)?;
-        let exhausted = Self::session_budget_exhausted_in_tx(&tx, configuration.session_id)?;
-        // A prior operator cancellation is not evidence that this budget transition
-        // exhausted the session. Preserve the distinct budget stop reason durably.
-        let cancellation_seq_id = exhausted
-            .then(|| Self::append_event_in_tx(&tx, cancellation))
-            .transpose()?;
-        // A larger allowance releases only budget stops. An operator stop,
-        // even one preceding a budget marker, still requires explicit action.
-        let id = configuration.session_id;
-        let cleared = if !exhausted && Self::cancel_requested_in_tx(&tx, id)? && !tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM events
-                WHERE session_id=?1 AND event_kind='session.cancelled'
-                AND seq_id > COALESCE((SELECT MAX(seq_id) FROM events
-                    WHERE session_id=?1 AND event_kind='session.cancel.cleared'), 0)
-                AND json_extract(event_json,'$.payload.SessionCancelled.reason') IS NOT 'budget_exhausted')",
-            [id.to_string()], |row| row.get::<_,bool>(0)
-        ).map_err(storage_error)? {
-            let clear = EventEnvelope::new(id, configuration.branch_id, SpanKind::Agent,
-                EventPayload::SessionCancelCleared {reason: "budget renewed".into()});
-            let seq = Self::append_event_in_tx(&tx,&clear)?;
-            Some((clear,seq))
-        } else { None };
+        // Derive both the stop and its scope from the newly committed limits.
+        let cancellation = if let Some(scope) =
+            Self::exhausted_budget_scope_in_tx(&tx, configuration.session_id)?
+        {
+            let event = EventEnvelope::new(
+                configuration.session_id,
+                configuration.branch_id,
+                SpanKind::Agent,
+                EventPayload::SessionCancelled {
+                    reason: "budget_exhausted".into(),
+                },
+            )
+            .with_attribute("belltower.budget.scope", serde_json::json!(scope));
+            let seq = Self::append_event_in_tx(&tx, &event)?;
+            Some((event, seq))
+        } else {
+            None
+        };
+        let cleared = Self::clear_renewed_budget_stops(&tx, configuration)?;
         tx.commit().map_err(storage_error)?;
         Ok(CommittedBudgetConfiguration {
             cleared,
             configuration_seq_id,
-            cancellation_seq_id,
-            exhausted,
+            cancellation,
         })
     }
 
@@ -2680,6 +2686,13 @@ impl SqliteSessionStore {
     }
 
     fn session_budget_exhausted_in_tx(tx: &Transaction<'_>, session_id: SessionId) -> Result<bool> {
+        Ok(Self::exhausted_budget_scope_in_tx(tx, session_id)?.is_some())
+    }
+
+    fn exhausted_budget_scope_in_tx(
+        tx: &Transaction<'_>,
+        session_id: SessionId,
+    ) -> Result<Option<SessionId>> {
         let locally_exhausted: bool = tx
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM session_budget_projection WHERE session_id = ?1
@@ -2688,10 +2701,13 @@ impl SqliteSessionStore {
                 |row| row.get(0),
             )
             .map_err(storage_error)?;
-        Ok(locally_exhausted
-            || Self::budget_scopes_with(tx, session_id)?
-                .iter()
-                .any(|scope| scope.exhausted(OffsetDateTime::now_utc())))
+        if locally_exhausted {
+            return Ok(Some(session_id));
+        }
+        Ok(Self::budget_scopes_with(tx, session_id)?
+            .iter()
+            .find(|scope| scope.exhausted(OffsetDateTime::now_utc()))
+            .map(|scope| scope.session_id))
     }
 
     fn awaiting_decision_in_tx(tx: &Transaction<'_>, session_id: SessionId) -> Result<bool> {

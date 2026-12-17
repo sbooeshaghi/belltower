@@ -81,8 +81,12 @@ limits retain their existing subtree scope.
 
 Tool and approval projections use the session ID and provider call ID as their
 composite key. Opening a journal with the obsolete single-key layout fails
-before the store changes it. A newly configured spend budget starts with zero
-settled spend. Reopening the journal preserves its recorded accounting.
+before the store changes it. A spend limit counts all settled charges in the
+session and its descendants, including charges before configuration. Reopening
+the journal preserves its recorded accounting. Budget updates recheck stopped
+sessions in the subtree. They clear only budget stops with no exhausted scope
+or outstanding operator stop. Each clearance is journaled with the update.
+Pending approvals still need a decision and queued work keeps its usual claim.
 
 The canonical record is the Belltower-owned SQLite store.
 
@@ -485,6 +489,8 @@ Branching is first-class.
 That means:
 
 - branch heads are explicit
+- a fork commits its inherited plan, creation, optional summary and optional
+  activation with the default branch change in one transaction
 - replay is branch-aware
 - switching branches is not a UI trick
 - rewind is modeled as an append-only branch fork from a selected parent event,

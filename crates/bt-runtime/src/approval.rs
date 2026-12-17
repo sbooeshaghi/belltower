@@ -93,25 +93,33 @@ impl PolicyApprovalEvaluator {
         }
     }
 
-    #[must_use]
-    pub fn session_auto_approval(&self, session_id: bt_core::SessionId) -> bool {
-        self.auto_approve_sessions
-            .read()
-            .expect("auto-approval registry poisoned")
-            .contains_key(&session_id)
-    }
-
-    pub fn child_inherits_auto_approval(&self, session_id: SessionId) -> bool {
+    fn auto_approval_scope(&self, session_id: SessionId) -> Option<bool> {
         self.auto_approve_sessions
             .read()
             .expect("auto-approval registry poisoned")
             .get(&session_id)
             .copied()
-            .unwrap_or(false)
+    }
+
+    #[must_use]
+    pub fn session_auto_approval(&self, session_id: SessionId) -> bool {
+        self.auto_approval_scope(session_id).is_some()
+    }
+
+    pub fn child_inherits_auto_approval(&self, session_id: SessionId) -> bool {
+        self.auto_approval_scope(session_id).unwrap_or(false)
     }
 
     fn auto_approve(&self, request: &ApprovalRequest) -> Option<ApprovalDecision> {
-        if self.session_auto_approval(request.session_id) {
+        let auto = self.auto_approval_scope(request.session_id);
+        // A human's chat-only policy cannot authorize a wider grant.
+        if auto == Some(false)
+            && request.tool_name == "spawn_agent"
+            && child_auto_approval(&request.arguments, false).ok()?
+        {
+            return None;
+        }
+        if auto.is_some() {
             return Some(ApprovalDecision::Approved {
                 decided_at: time::OffsetDateTime::now_utc(),
                 decided_by: "policy:session-auto-approve".to_owned(),
@@ -168,6 +176,22 @@ impl PolicyApprovalEvaluator {
         }
 
         None
+    }
+}
+
+/// Interpret the same spawn arguments at the approval gate and on dispatch.
+pub fn child_auto_approval(arguments: &serde_json::Value, inheritable: bool) -> Result<bool> {
+    match arguments
+        .get("approval_mode")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+    {
+        None | Some("" | "inherit") => Ok(inheritable),
+        Some("auto") => Ok(true),
+        Some("prompt") => Ok(false),
+        Some(value) => Err(bt_core::BelltowerError::Tool(format!(
+            "unsupported approval_mode `{value}`; expected inherit, auto, or prompt"
+        ))),
     }
 }
 
@@ -337,6 +361,23 @@ mod tests {
             disabled.is_none(),
             "an auto decision must not become a reusable session grant"
         );
+    }
+
+    #[test]
+    fn chat_only_approval_cannot_authorize_automatic_children() {
+        let id = SessionId::new();
+        let evaluator = PolicyApprovalEvaluator::new(Arc::new(ApprovalState::default()), vec![]);
+        for (inherit, mode, allowed) in [
+            (false, "auto", false),
+            (false, " auto ", false),
+            (true, "auto", true),
+            (false, "prompt", true),
+            (false, "inherit", true),
+        ] {
+            evaluator.set_auto_approval(id, true, inherit);
+            let spawn = request(id, "spawn_agent", json!({"approval_mode":mode}));
+            assert_eq!(evaluator.evaluate(&spawn).unwrap().is_some(), allowed);
+        }
     }
 
     #[test]

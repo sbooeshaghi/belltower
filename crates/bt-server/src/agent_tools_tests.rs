@@ -114,6 +114,9 @@ async fn spawn_agent_inherits_the_parent_connection_and_model() {
         bt_runtime::UserMessageAdmission::Started(_)
     ));
 
+    state
+        .runtime
+        .set_session_approval_auto(parent.session_id, true);
     let result = registry(state.clone(), parent.session_id, parent_branch.branch_id)
         .get("spawn_agent")
         .expect("spawn agent tool")
@@ -159,6 +162,13 @@ async fn spawn_agent_inherits_the_parent_connection_and_model() {
         .unwrap()
         .parse()
         .unwrap();
+    assert!(state.runtime.child_inherits_auto_approval(child_session_id));
+    let prompt = registry(state.clone(),parent.session_id,parent_branch.branch_id)
+        .get("spawn_agent").unwrap()
+        .execute(json!({"objective":"ask before acting","approval_mode":"prompt","allow_shared_workspace":true}),context())
+        .await.unwrap();
+    let prompt_id = parse_session_id(&prompt.output, "child_session_id").unwrap();
+    assert!(!state.runtime.session_approval_is_auto(prompt_id));
     let child_tools = registry(state, child_session_id, child_branch_id);
     let listed = child_tools
         .get("list_agents")

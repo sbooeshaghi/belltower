@@ -6251,7 +6251,11 @@ async fn branch_transcript_pages_return_latest_window_and_older_backfill() {
             root_branch.branch_id,
             None,
             false,
-            Some("handoff".to_owned()),
+            Some(bt_context::BranchSummary {
+                summary: "handoff".to_owned(),
+                files_read: vec![],
+                files_modified: vec![],
+            }),
         )
         .expect("create child branch");
     server

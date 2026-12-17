@@ -103,13 +103,7 @@ fn runtime_branch_activation_broadcasts_committed_event() {
         )
         .expect("session creation");
     let child = runtime
-        .create_branch(
-            session.session_id,
-            branch.branch_id,
-            None,
-            false,
-            Some("child".to_owned()),
-        )
+        .create_branch(session.session_id, branch.branch_id, None, false, None)
         .expect("child branch");
     let mut receiver = runtime.subscribe();
 

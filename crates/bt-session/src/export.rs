@@ -985,7 +985,7 @@ fn continue_session_bundle_directory_inner(
             serde_json::to_value(workspace)?,
         );
     }
-    store.create_branch_with_event_and_default(&branch, &event)?;
+    store.fork_branch(&branch, event, true, vec![], vec![])?;
 
     Ok(SessionBundleContinuationReport {
         bundle_hash: report.bundle_hash,
