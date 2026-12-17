@@ -2243,8 +2243,8 @@ async function start() {
     draft?.show(composing);
     if (composing && hosted && !loadingConnections) void loadConnections().catch(error => setStatus(error.message));
     refreshReasoning();
-    if (composing || personal || guest) $('workspace').hidden = composing;
     const nextContext = directContact ? 'dm/'+directContact : composing ? 'draft' : 'chat';
+    $('workspace').hidden = nextContext !== 'chat';
     if (browsingContext !== nextContext) {
       browserFocused = false;
       const previousContext = browsingContext;

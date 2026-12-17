@@ -463,5 +463,8 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+    except subprocess.CalledProcessError as error:
+        # hostctl and systemctl already wrote their diagnostic to inherited stderr.
+        sys.exit(error.returncode if error.returncode > 0 else 1)
+    except (OSError, ValueError) as error:
         sys.exit("Belltower: " + str(error))
