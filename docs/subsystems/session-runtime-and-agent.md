@@ -520,6 +520,24 @@ That means:
 
 This is one of the strongest `pi` patterns worth preserving in spirit.
 
+## History benchmark
+
+To measure private history reads, run
+`cargo test -p bt-session --lib history_profile -- --ignored --nocapture`.
+Set `BT_HISTORY_RSS=1` to run the cold reader under `/usr/bin/time` on macOS
+or GNU/Linux when available. Maximum resident set size uses bytes on macOS
+and KiB with GNU time. Use the same build profile and compare repeated runs
+on the same machine.
+
+Each disposable database holds 96 or 2,048 tool messages of 1 KiB each.
+A third case grows just the last 48 results to 256 KiB each. A fresh process
+opens the store, lists sessions and branches, reads the latest window and
+serializes it. Filesystem caches may be warm. Other timings cover paging
+all rows, decoding the full event log, replaying eight events after a saved
+cursor, four child sessions committing 48 messages apiece concurrently and
+20 window switches across the parent and children. These storage timings
+exclude model inference, transport and screen rendering.
+
 ## Session History Search
 
 Session history search is a store-backed inspection surface, not model memory.

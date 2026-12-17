@@ -28,6 +28,8 @@ use std::fs;
 use tempfile::{NamedTempFile, tempdir};
 use time::OffsetDateTime;
 
+mod history;
+
 fn sample_session() -> (SessionRecord, BranchRecord) {
     let session = SessionRecord {
         provider_endpoint: None,

@@ -267,9 +267,12 @@ tool result or inspects evidence. Each read is scoped to the same session.
 
 The private terminal reads the same window contract at
 `GET /sessions/{id}/branches/{branch_id}/chat/window`. This route projects up to
-48 full message and operator command records in branch lineage order, including
-tool-only messages. It preserves fork boundaries and the handoff summary. Keep
-these richer rows off the hosted chat allowlist. Both reads capture the partial
+48 messages and operator commands in branch lineage order, including tool-only
+messages. SQLite returns a preview for each journal envelope over 64 KiB.
+These rows set `deferred` and retain the original event ID. The private JSONL
+export contains the full records. The last page includes up to 16 KiB of the
+branch handoff with a visible marker if shortened. The page follows fork
+boundaries. Keep this route off the hosted chat allowlist. Both reads capture the partial
 reply and the session-wide stream cursor in the same SQLite snapshot. Backfill
 uses the inclusive `older` boundary and never changes the stream cursor.
 
