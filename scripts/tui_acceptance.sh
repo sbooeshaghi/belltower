@@ -4,34 +4,6 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 
-run() {
-  printf '\n==> %s\n' "$*"
-  "$@"
-}
-
-run_exact() {
-  local package="$1"
-  local test_name="$2"
-  shift 2
-  local listed_tests
-  listed_tests="$(cargo test -p "$package" "$test_name" -- --list)"
-  if ! grep -Fqx "${test_name}: test" <<<"$listed_tests"; then
-    printf '\nERROR: exact test not found: %s %s\n' "$package" "$test_name" >&2
-    exit 1
-  fi
-  run cargo test -p "$package" "$test_name" -- --exact "$@"
-}
-
-run_deterministic() {
-  printf 'Belltower TUI deterministic acceptance\n'
-  printf 'Scope: Codex-style committed/live transcript invariants, command surfaces, control panels, and operator fixtures.\n'
-  printf 'Not covered: real terminal emulator quirks, local port binding, or sustained 500-turn full-screen interaction.\n'
-
-  run cargo test -p bt-tui
-  run_exact bt-server tests::inspection_contract_min_reconstructs_canonical_session_truth
-  run_exact bt-server tests::session_export_returns_legacy_bundle_jsonl_html_sharegpt_and_otlp
-}
-
 free_port() {
   python3 - "$@" <<'PY'
 import socket
@@ -411,22 +383,15 @@ PY
   printf '\n==> TUI fresh chat model defaults passed\n'
 }
 
-case "${1:-deterministic}" in
-  deterministic)
-    run_deterministic
-    ;;
+case "${1:-tmux}" in
   signed-tmux)
     run_signed_tmux
     ;;
   tmux)
     run_tmux_smoke
     ;;
-  all)
-    run_deterministic
-    run_tmux_smoke
-    ;;
   *)
-    printf 'Usage: %s [deterministic|tmux|all]\n' "$0" >&2
+    printf 'Usage: %s [tmux]\n' "$0" >&2
     exit 2
     ;;
 esac

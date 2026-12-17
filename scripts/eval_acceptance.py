@@ -114,7 +114,7 @@ reserve_tokens = 4096
         port = sock.getsockname()[1]
     base = f'http://127.0.0.1:{port}'
     database = root / 'sessions.sqlite'
-    env = {**os.environ, 'BELLTOWER_CONFIG_DIR': str(config)}
+    env = {**os.environ, 'BELLTOWER_CONFIG_DIR': str(config), 'BELLTOWER_AUTH_STORE': 'file'}
     host = ['--server', base, '--database', str(database), '--timeout-secs', '240' if args.live else '10']
     server_log = (root / 'server.log').open('a' if args.resume_live else 'w')
     server = subprocess.Popen([str(server_bin), '--host', '127.0.0.1', '--port', str(port), '--database', str(database)], env=env, stdout=server_log, stderr=server_log)
