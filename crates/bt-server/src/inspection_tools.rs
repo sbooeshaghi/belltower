@@ -458,9 +458,8 @@ impl ToolExecutor for InspectionTool {
                     .to_owned(),
             parameters_schema: json!({
                 "type": "object",
-                "required": ["query", "call_id"],
+                "required": ["query"],
                 "properties": {
-                    "call_id": {"type": "string"},
                     "query": {
                         "type": "string",
                         "enum": ["session", "trace", "event", "message", "queue", "errors", "tool", "plan", "current_plan", "turns", "execution", "raw_turn", "mcp", "lineage", "workflow"]
@@ -507,9 +506,9 @@ impl ToolExecutor for InspectionTool {
         ApprovalRequirement::Never
     }
 
-    fn execute(&self, arguments: Value, _context: ToolContext) -> ToolFuture<'_> {
+    fn execute(&self, arguments: Value, context: ToolContext) -> ToolFuture<'_> {
         Box::pin(async move {
-            let call_id = parse_call_id(&arguments)?;
+            let call_id = context.call_id;
             let query = parse_query(&arguments)?;
             let (target, default_branch) =
                 trace_target(&self.runtime, self.session_id, self.branch_id, &arguments)?;
@@ -552,14 +551,6 @@ impl ToolExecutor for InspectionTool {
             })
         })
     }
-}
-
-fn parse_call_id(arguments: &Value) -> Result<ToolCallId> {
-    arguments
-        .get("call_id")
-        .and_then(Value::as_str)
-        .map(ToolCallId::new)
-        .ok_or_else(|| BelltowerError::InvalidState("missing string argument `call_id`".to_owned()))
 }
 
 fn history_id<T: FromStr>(arguments: &Value, field: &str) -> Result<T>

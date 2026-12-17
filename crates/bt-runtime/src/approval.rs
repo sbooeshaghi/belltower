@@ -1,6 +1,6 @@
 use bt_core::{
     ApprovalDecision, ApprovalDecisionSource, ApprovalRequest, ApprovalRequirement, ApprovalScope,
-    Result, SessionId, ToolCallId, ToolDisplayGroup, ToolRiskClass, traits::ApprovalEvaluator,
+    Result, SessionId, ToolDisplayGroup, ToolRiskClass, traits::ApprovalEvaluator,
 };
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -12,15 +12,8 @@ pub struct ApprovalState {
 
 #[derive(Default)]
 struct ApprovalStore {
-    per_call: HashMap<(SessionId, ToolCallId), CallApproval>,
     per_session: HashMap<(SessionId, String), ApprovalDecision>,
     global: HashMap<String, ApprovalDecision>,
-}
-
-#[derive(Clone)]
-struct CallApproval {
-    request_fingerprint: Option<String>,
-    decision: ApprovalDecision,
 }
 
 impl ApprovalState {
@@ -30,135 +23,38 @@ impl ApprovalState {
             .map_err(|_| bt_core::BelltowerError::InvalidState("approval lock poisoned".to_owned()))
     }
 
-    fn apply_reusable_decision(
-        store: &mut ApprovalStore,
+    /// Only called after a resolution is committed, or when replaying the journal.
+    pub(crate) fn seed_reusable_decision(
+        &self,
         session_id: SessionId,
         fingerprint: String,
         decision: ApprovalDecision,
-    ) {
+    ) -> Result<()> {
         match decision_scope(&decision) {
+            // A one-time decision is applied to the current continuation directly.
             ApprovalScope::Once => {}
             ApprovalScope::Session => {
-                store
+                self.lock_store()?
                     .per_session
                     .insert((session_id, fingerprint), decision);
             }
             ApprovalScope::Always => {
-                store.global.insert(fingerprint, decision);
+                self.lock_store()?.global.insert(fingerprint, decision);
             }
         }
-    }
-
-    pub fn record_call(
-        &self,
-        session_id: SessionId,
-        call_id: ToolCallId,
-        decision: ApprovalDecision,
-    ) -> Result<()> {
-        self.lock_store()?.per_call.insert(
-            (session_id, call_id),
-            CallApproval {
-                request_fingerprint: None,
-                decision,
-            },
-        );
         Ok(())
-    }
-
-    pub fn record_for_request(
-        &self,
-        request: &ApprovalRequest,
-        decision: ApprovalDecision,
-    ) -> Result<()> {
-        let fingerprint = approval_request_fingerprint(request);
-        let mut store = self.lock_store()?;
-        store.per_call.insert(
-            (request.session_id, request.call_id.clone()),
-            CallApproval {
-                request_fingerprint: Some(fingerprint.clone()),
-                decision: decision.clone(),
-            },
-        );
-        Self::apply_reusable_decision(&mut store, request.session_id, fingerprint, decision);
-        Ok(())
-    }
-
-    pub fn seed_reusable_decision(
-        &self,
-        session_id: SessionId,
-        fingerprint: String,
-        decision: ApprovalDecision,
-    ) -> Result<()> {
-        let mut store = self.lock_store()?;
-        Self::apply_reusable_decision(&mut store, session_id, fingerprint, decision);
-        Ok(())
-    }
-
-    pub fn get(
-        &self,
-        session_id: SessionId,
-        call_id: &ToolCallId,
-    ) -> Result<Option<ApprovalDecision>> {
-        Ok(self
-            .lock_store()?
-            .per_call
-            .get(&(session_id, call_id.clone()))
-            .map(|approval| approval.decision.clone()))
-    }
-
-    pub fn evaluate_request(&self, request: &ApprovalRequest) -> Result<Option<ApprovalDecision>> {
-        let fingerprint = approval_request_fingerprint(request);
-        let mut store = self.lock_store()?;
-
-        if let Some(existing) = store
-            .per_call
-            .get(&(request.session_id, request.call_id.clone()))
-            .filter(|approval| {
-                approval.request_fingerprint.as_deref() == Some(fingerprint.as_str())
-            })
-            .cloned()
-        {
-            if matches!(decision_scope(&existing.decision), ApprovalScope::Once) {
-                store
-                    .per_call
-                    .remove(&(request.session_id, request.call_id.clone()));
-            }
-            return Ok(Some(existing.decision));
-        }
-
-        if let Some(decision) = store
-            .per_session
-            .get(&(request.session_id, fingerprint.clone()))
-            .cloned()
-        {
-            store.per_call.insert(
-                (request.session_id, request.call_id.clone()),
-                CallApproval {
-                    request_fingerprint: Some(fingerprint.clone()),
-                    decision: decision.clone(),
-                },
-            );
-            return Ok(Some(decision));
-        }
-
-        if let Some(decision) = store.global.get(&fingerprint).cloned() {
-            store.per_call.insert(
-                (request.session_id, request.call_id.clone()),
-                CallApproval {
-                    request_fingerprint: Some(fingerprint),
-                    decision: decision.clone(),
-                },
-            );
-            return Ok(Some(decision));
-        }
-
-        Ok(None)
     }
 }
 
 impl ApprovalEvaluator for ApprovalState {
     fn evaluate(&self, request: &ApprovalRequest) -> Result<Option<ApprovalDecision>> {
-        self.evaluate_request(request)
+        let fingerprint = request.fingerprint();
+        let store = self.lock_store()?;
+        Ok(store
+            .per_session
+            .get(&(request.session_id, fingerprint.clone()))
+            .or_else(|| store.global.get(&fingerprint))
+            .cloned())
     }
 }
 
@@ -277,46 +173,10 @@ impl PolicyApprovalEvaluator {
 
 impl ApprovalEvaluator for PolicyApprovalEvaluator {
     fn evaluate(&self, request: &ApprovalRequest) -> Result<Option<ApprovalDecision>> {
-        if let Some(existing) = self.state.evaluate_request(request)? {
-            return Ok(Some(existing));
-        }
-
-        if let Some(decision) = self.auto_approve(request) {
-            self.state.record_for_request(request, decision.clone())?;
-            return Ok(Some(decision));
-        }
-
-        Ok(None)
-    }
-}
-
-pub struct RuntimeApprovalEvaluator {
-    state: ApprovalState,
-}
-
-impl RuntimeApprovalEvaluator {
-    #[must_use]
-    pub fn new() -> Self {
-        Self {
-            state: ApprovalState::default(),
-        }
-    }
-
-    #[must_use]
-    pub fn state(&self) -> &ApprovalState {
-        &self.state
-    }
-}
-
-impl Default for RuntimeApprovalEvaluator {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl ApprovalEvaluator for RuntimeApprovalEvaluator {
-    fn evaluate(&self, request: &ApprovalRequest) -> Result<Option<ApprovalDecision>> {
-        self.state.evaluate_request(request)
+        Ok(self
+            .state
+            .evaluate(request)?
+            .or_else(|| self.auto_approve(request)))
     }
 }
 
@@ -468,8 +328,7 @@ mod tests {
         );
 
         evaluator.set_session_auto_approval(auto_session, false);
-        let mut disabled_request = request(auto_session, "shell", json!({"command": "rm x"}));
-        disabled_request.call_id = ToolCallId::new("call-shell-after-auto");
+        let disabled_request = request(auto_session, "shell", json!({"command": "rm x"}));
         let disabled = evaluator
             .evaluate(&disabled_request)
             .expect("evaluation should succeed");
@@ -573,13 +432,14 @@ mod tests {
             requested_at: time::OffsetDateTime::now_utc(),
         };
         state
-            .record_for_request(
-                &approval_request,
+            .seed_reusable_decision(
+                session_id,
+                approval_request.fingerprint(),
                 ApprovalDecision::Denied {
                     decided_at: time::OffsetDateTime::now_utc(),
                     decided_by: "user".to_owned(),
                     reason: Some("no".to_owned()),
-                    scope: ApprovalScope::Once,
+                    scope: ApprovalScope::Session,
                     source: ApprovalDecisionSource::Human,
                 },
             )
@@ -591,134 +451,6 @@ mod tests {
         assert!(matches!(
             decision,
             Some(ApprovalDecision::Denied {
-                scope: ApprovalScope::Once,
-                ..
-            })
-        ));
-    }
-
-    #[test]
-    fn once_decision_for_reused_call_id_does_not_cross_sessions() {
-        let state = ApprovalState::default();
-        let first_session = SessionId::new();
-        let second_session = SessionId::new();
-        let first = request(first_session, "shell", json!({"command":"pwd"}));
-        state
-            .record_for_request(
-                &first,
-                ApprovalDecision::Denied {
-                    decided_at: time::OffsetDateTime::now_utc(),
-                    decided_by: "user".to_owned(),
-                    reason: Some("not in this session".to_owned()),
-                    scope: ApprovalScope::Once,
-                    source: ApprovalDecisionSource::Human,
-                },
-            )
-            .expect("record decision");
-
-        let second = ApprovalRequest {
-            session_id: second_session,
-            call_id: first.call_id,
-            tool_name: first.tool_name,
-            arguments: first.arguments,
-            requirement: first.requirement,
-            tool_metadata: first.tool_metadata,
-            requested_at: time::OffsetDateTime::now_utc(),
-        };
-        assert!(state.evaluate(&second).expect("evaluate").is_none());
-    }
-
-    #[test]
-    fn once_decision_for_reused_call_id_does_not_cross_request_fingerprints() {
-        let state = ApprovalState::default();
-        let session_id = SessionId::new();
-        let first = request(session_id, "shell", json!({"command":"pwd"}));
-        state
-            .record_for_request(
-                &first,
-                ApprovalDecision::Approved {
-                    decided_at: time::OffsetDateTime::now_utc(),
-                    decided_by: "user".to_owned(),
-                    scope: ApprovalScope::Once,
-                    source: ApprovalDecisionSource::Human,
-                },
-            )
-            .expect("record decision");
-
-        let second = ApprovalRequest {
-            session_id,
-            call_id: first.call_id,
-            tool_name: first.tool_name,
-            arguments: json!({"command":"rm example.txt"}),
-            requirement: first.requirement,
-            tool_metadata: first.tool_metadata,
-            requested_at: time::OffsetDateTime::now_utc(),
-        };
-        assert!(state.evaluate(&second).expect("evaluate").is_none());
-    }
-
-    #[test]
-    fn once_decision_is_consumed_by_the_resumed_request() {
-        let state = ApprovalState::default();
-        let session_id = SessionId::new();
-        let request = request(session_id, "shell", json!({"command":"pwd"}));
-        state
-            .record_for_request(
-                &request,
-                ApprovalDecision::Approved {
-                    decided_at: time::OffsetDateTime::now_utc(),
-                    decided_by: "user".to_owned(),
-                    scope: ApprovalScope::Once,
-                    source: ApprovalDecisionSource::Human,
-                },
-            )
-            .expect("record decision");
-
-        assert!(matches!(
-            state.evaluate(&request).expect("first evaluation"),
-            Some(ApprovalDecision::Approved {
-                scope: ApprovalScope::Once,
-                ..
-            })
-        ));
-        assert!(
-            state
-                .evaluate(&request)
-                .expect("second evaluation")
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn session_scoped_approval_reuses_matching_request_in_same_session() {
-        let state = ApprovalState::default();
-        let session_id = SessionId::new();
-        let first = request(session_id, "shell", json!({"command":"pwd"}));
-        state
-            .record_for_request(
-                &first,
-                ApprovalDecision::Approved {
-                    decided_at: time::OffsetDateTime::now_utc(),
-                    decided_by: "user".to_owned(),
-                    scope: ApprovalScope::Session,
-                    source: ApprovalDecisionSource::Human,
-                },
-            )
-            .expect("record session approval");
-
-        let next = ApprovalRequest {
-            session_id,
-            call_id: ToolCallId::new("call-2"),
-            tool_name: "shell".to_owned(),
-            arguments: json!({"command":"pwd","call_id":"ignored"}),
-            requirement: ApprovalRequirement::Always,
-            tool_metadata: metadata_for("shell"),
-            requested_at: time::OffsetDateTime::now_utc(),
-        };
-        let decision = state.evaluate(&next).expect("evaluate");
-        assert!(matches!(
-            decision,
-            Some(ApprovalDecision::Approved {
                 scope: ApprovalScope::Session,
                 ..
             })
@@ -726,33 +458,46 @@ mod tests {
     }
 
     #[test]
-    fn session_scoped_approval_does_not_cross_sessions() {
-        let state = ApprovalState::default();
-        let first_session = SessionId::new();
-        let second_session = SessionId::new();
-        let first = request(first_session, "shell", json!({"command":"pwd"}));
-        state
-            .record_for_request(
-                &first,
-                ApprovalDecision::Approved {
-                    decided_at: time::OffsetDateTime::now_utc(),
-                    decided_by: "user".to_owned(),
-                    scope: ApprovalScope::Session,
-                    source: ApprovalDecisionSource::Human,
-                },
-            )
-            .expect("record session approval");
+    fn approvals_follow_the_full_arguments_and_scope_even_if_provider_ids_repeat() {
+        for scope in [
+            ApprovalScope::Once,
+            ApprovalScope::Session,
+            ApprovalScope::Always,
+        ] {
+            let state = ApprovalState::default();
+            let session = SessionId::new();
+            let original = request(
+                session,
+                "lookup",
+                json!({"call_id":"batch","samples":[{"call_id":"A"}]}),
+            );
+            state
+                .seed_reusable_decision(
+                    session,
+                    original.fingerprint(),
+                    ApprovalDecision::Approved {
+                        decided_at: time::OffsetDateTime::now_utc(),
+                        decided_by: "user".to_owned(),
+                        scope,
+                        source: ApprovalDecisionSource::Human,
+                    },
+                )
+                .unwrap();
 
-        let next = ApprovalRequest {
-            session_id: second_session,
-            call_id: ToolCallId::new("call-2"),
-            tool_name: "shell".to_owned(),
-            arguments: json!({"command":"pwd"}),
-            requirement: ApprovalRequirement::Always,
-            tool_metadata: metadata_for("shell"),
-            requested_at: time::OffsetDateTime::now_utc(),
-        };
-        assert!(state.evaluate(&next).expect("evaluate").is_none());
+            let authorized = |q: &ApprovalRequest| state.evaluate(q).unwrap().is_some();
+            assert_eq!(authorized(&original), scope != ApprovalScope::Once);
+            let mut next = original.clone();
+            next.call_id = ToolCallId::new("different-provider-id");
+            assert_eq!(authorized(&next), scope != ApprovalScope::Once);
+            next.session_id = SessionId::new();
+            assert_eq!(authorized(&next), scope == ApprovalScope::Always);
+
+            for pointer in ["/call_id", "/samples/0/call_id"] {
+                let mut changed = original.clone();
+                *changed.arguments.pointer_mut(pointer).unwrap() = json!("B");
+                assert!(!authorized(&changed));
+            }
+        }
     }
 }
 
@@ -760,8 +505,4 @@ fn decision_scope(decision: &ApprovalDecision) -> ApprovalScope {
     match decision {
         ApprovalDecision::Approved { scope, .. } | ApprovalDecision::Denied { scope, .. } => *scope,
     }
-}
-
-pub(crate) fn approval_request_fingerprint(request: &ApprovalRequest) -> String {
-    request.fingerprint()
 }

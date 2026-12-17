@@ -62,13 +62,13 @@ async fn alpha_search_and_open_keep_verbatim_evidence_in_the_same_session() {
             .get("line")
             .is_some()
     );
-    let mut ctx = ToolContext::new(".".into());
+    let mut ctx = ToolContext::new(".".into(), bt_core::ToolCallId::new("test-call"));
     ctx.session_id = Some(bt_core::SessionId::new());
     let search = tools
         .get("web_search")
         .unwrap()
         .execute(
-            json!({"query":"example","site":"example.org","max_results":1,"call_id":"s"}),
+            json!({"query":"example","site":"example.org","max_results":1}),
             ctx.clone(),
         )
         .await
@@ -79,7 +79,7 @@ async fn alpha_search_and_open_keep_verbatim_evidence_in_the_same_session() {
         "results":[{"source":"openai_alpha","title":"Paper","url":"https://example.org/paper","snippet":"A  precise snippet."}]})
     );
     let opened = fetch
-        .execute(json!({"url":URL,"line":1,"call_id":"f"}), ctx.clone())
+        .execute(json!({"url":URL,"line":1}), ctx.clone())
         .await
         .unwrap();
     assert!(!opened.is_error);
@@ -87,7 +87,7 @@ async fn alpha_search_and_open_keep_verbatim_evidence_in_the_same_session() {
     assert_eq!(opened.output["lines"], json!({"start":0,"end":1,"total":2}));
     assert!(opened.output.get("status").is_none() && opened.output.get("verified_https").is_none());
     let missing = fetch
-        .execute(json!({"url":URL,"line":220,"call_id":"miss"}), ctx.clone())
+        .execute(json!({"url":URL,"line":220}), ctx.clone())
         .await
         .unwrap();
     assert!(missing.is_error);
@@ -102,10 +102,7 @@ async fn alpha_search_and_open_keep_verbatim_evidence_in_the_same_session() {
     assert_eq!(missing.output["lines"], opened.output["lines"]);
     let mut other = ctx.clone();
     other.session_id = Some(bt_core::SessionId::new());
-    fetch
-        .execute(json!({"url":URL,"call_id":"default"}), other)
-        .await
-        .unwrap();
+    fetch.execute(json!({"url":URL}), other).await.unwrap();
     for args in [
         json!({"line":-1}),
         json!({"line":"1"}),
@@ -114,7 +111,7 @@ async fn alpha_search_and_open_keep_verbatim_evidence_in_the_same_session() {
         json!({"url":"http://127.0.0.1/"}),
         json!({"url":"https://user:pass@example.org/"}),
     ] {
-        let mut call = json!({"url":URL,"call_id":"invalid"});
+        let mut call = json!({"url":URL});
         call.as_object_mut()
             .unwrap()
             .extend(args.as_object().unwrap().clone());
@@ -135,7 +132,10 @@ async fn call(tools: &BuiltInToolRegistry, name: &str, args: Value) -> ToolResul
     tools
         .get(name)
         .unwrap()
-        .execute(args, ToolContext::new(".".into()))
+        .execute(
+            args,
+            ToolContext::new(".".into(), bt_core::ToolCallId::new("test-call")),
+        )
         .await
         .unwrap()
 }
@@ -191,7 +191,7 @@ async fn openai_uses_hosted_search_and_preserves_only_structured_sources() {
     let unsupported = call(
         &tools,
         "web_fetch",
-        json!({"url":"https://example.invalid","line":0,"call_id":"line"}),
+        json!({"url":"https://example.invalid","line":0}),
     )
     .await;
     assert!(unsupported.is_error);
@@ -205,7 +205,7 @@ async fn openai_uses_hosted_search_and_preserves_only_structured_sources() {
     let result = call(
         &tools,
         "web_search",
-        json!({"query":"paper","site":"https://example.org","max_results":2,"call_id":"s"}),
+        json!({"query":"paper","site":"https://example.org","max_results":2}),
     )
     .await;
     assert_eq!(
@@ -230,7 +230,7 @@ async fn search_model_error_identifies_the_failing_model_without_echoing_secrets
         }),
     );
     let tools = registry(app, "openai", "direct_http").await;
-    let result = call(&tools, "web_search", json!({"query":"paper","call_id":"s"})).await;
+    let result = call(&tools, "web_search", json!({"query":"paper"})).await;
     assert!(result.is_error);
     let error = result.output["error"]["message"].as_str().unwrap();
     assert!(
@@ -250,7 +250,7 @@ async fn openai_text_without_a_completed_search_is_an_attributed_error() {
         }),
     );
     let tools = registry(app, "openai", "direct_http").await;
-    let result = call(&tools, "web_search", json!({"query":"paper","call_id":"s"})).await;
+    let result = call(&tools, "web_search", json!({"query":"paper"})).await;
     assert!(result.is_error);
     assert_eq!(result.output["backend"], "openai");
     assert!(
@@ -283,12 +283,7 @@ async fn exa_fetch_records_bounded_extracted_text_and_honors_request_semantics()
     }
     let app = Router::new().route("/v1/contents", post(respond));
     let tools = registry(app, "openai", "exa").await;
-    let result = call(
-        &tools,
-        "web_fetch",
-        json!({"url":URL,"max_bytes":1024,"call_id":"f"}),
-    )
-    .await;
+    let result = call(&tools, "web_fetch", json!({"url":URL,"max_bytes":1024})).await;
     assert!(!result.is_error);
     assert_eq!(result.output["backend"], "exa");
     assert_eq!(result.output["body"], excerpt());
@@ -297,9 +292,9 @@ async fn exa_fetch_records_bounded_extracted_text_and_honors_request_semantics()
     assert_eq!(result.output["source_url"], URL);
     assert!(result.output.get("status").is_none() && result.output.get("final_url").is_none());
     for input in [
-        json!({"url":URL,"format":"raw","call_id":"raw"}),
-        json!({"url":URL,"line":0,"call_id":"line"}),
-        json!({"url":"http://127.0.0.1/","call_id":"private"}),
+        json!({"url":URL,"format":"raw"}),
+        json!({"url":URL,"line":0}),
+        json!({"url":"http://127.0.0.1/"}),
     ] {
         let rejected = call(&tools, "web_fetch", input).await;
         assert!(rejected.is_error);
@@ -328,7 +323,7 @@ async fn exa_renders_the_requested_format_from_the_same_provider_excerpt() {
         let response = call(
             &tools,
             "web_fetch",
-            json!({"call_id": format, "url": "https://1.1.1.1/paper", "format": format}),
+            json!({"url": "https://1.1.1.1/paper", "format": format}),
         )
         .await;
         assert!(!response.is_error);

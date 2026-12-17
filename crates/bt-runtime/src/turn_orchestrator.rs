@@ -390,7 +390,7 @@ impl ToolLifecycleObserver for RuntimeToolLifecycleObserver<'_> {
     }
 
     fn tool_approval_resolved(&mut self, approval: &TurnApproval) -> Result<()> {
-        self.runtime.record_evaluated_approval_for_request(
+        self.runtime.record_approval_for_request(
             self.session_id,
             self.branch_id,
             &approval.request,

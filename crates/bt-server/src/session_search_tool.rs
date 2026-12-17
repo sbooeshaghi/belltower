@@ -1,5 +1,5 @@
 use bt_core::{
-    ApprovalRequirement, BelltowerError, BranchId, Result, SessionId, ToolCallId, ToolContext,
+    ApprovalRequirement, BelltowerError, BranchId, Result, SessionId, ToolContext,
     ToolDisplayGroup, ToolExecutionMode, ToolExecutor, ToolInterruptBehavior, ToolMetadata,
     ToolResultEnvelope, ToolRiskClass, ToolSpec,
 };
@@ -79,9 +79,8 @@ impl ToolExecutor for SessionSearchTool {
                     .to_owned(),
             parameters_schema: json!({
                 "type": "object",
-                "required": ["query", "call_id"],
+                "required": ["query"],
                 "properties": {
-                    "call_id": {"type": "string"},
                     "target_session_id": {"type":"string", "description":"Session in your agent tree. Defaults to this session."},
                     "query": {
                         "type": "string",
@@ -117,9 +116,9 @@ impl ToolExecutor for SessionSearchTool {
         ApprovalRequirement::Never
     }
 
-    fn execute(&self, arguments: Value, _context: ToolContext) -> ToolFuture<'_> {
+    fn execute(&self, arguments: Value, context: ToolContext) -> ToolFuture<'_> {
         Box::pin(async move {
-            let call_id = ToolCallId::new(required_string(&arguments, "call_id")?);
+            let call_id = context.call_id;
             Ok(ToolResultEnvelope {
                 images: Vec::new(),
                 call_id,

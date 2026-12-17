@@ -150,8 +150,8 @@ mod tests {
 
         let result = WebSearchTool::new_with_credentials(config.web.clone(), vec![credential])
             .execute(
-                json!({"query":"find a source", "call_id":"search"}),
-                ToolContext::new(".".into()),
+                json!({"query":"find a source"}),
+                ToolContext::new(".".into(), bt_core::ToolCallId::new("test-call")),
             )
             .await
             .unwrap();

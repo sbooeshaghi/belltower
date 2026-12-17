@@ -152,9 +152,8 @@ impl ToolExecutor for PlanTool {
                 .to_owned(),
             parameters_schema: json!({
                 "type": "object",
-                "required": ["action", "call_id"],
+                "required": ["action"],
                 "properties": {
-                    "call_id": {"type": "string"},
                     "action": {
                         "type": "string",
                         "enum": ["list", "create", "update", "complete", "clear"]
@@ -199,9 +198,9 @@ impl ToolExecutor for PlanTool {
         ApprovalRequirement::Never
     }
 
-    fn execute(&self, arguments: Value, _context: ToolContext) -> ToolFuture<'_> {
+    fn execute(&self, arguments: Value, context: ToolContext) -> ToolFuture<'_> {
         Box::pin(async move {
-            let call_id = ToolCallId::new(required_string(&arguments, "call_id")?);
+            let call_id = context.call_id;
             let output = self.execute_inner(arguments)?;
             Ok(ToolResultEnvelope {
                 images: Vec::new(),
@@ -236,9 +235,8 @@ impl ToolExecutor for AskTool {
             description: "Ask the human for input and pause the turn until they answer.".to_owned(),
             parameters_schema: json!({
                 "type": "object",
-                "required": ["question", "call_id"],
+                "required": ["question"],
                 "properties": {
-                    "call_id": {"type": "string"},
                     "question": {"type": "string"},
                     "choices": {
                         "type": "array",

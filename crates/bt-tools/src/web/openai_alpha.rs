@@ -269,7 +269,7 @@ mod tests {
         };
         let result = passage("alpha", "https://example.org", &output, options)
             .unwrap()
-            .into_tool_result("f".into())
+            .into_tool_result(bt_core::ToolCallId::new("f"))
             .unwrap();
         assert_eq!(result.output["body"], "L5: β  x\nL6: end\n");
         assert_eq!(

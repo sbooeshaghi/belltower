@@ -36,10 +36,9 @@ impl ToolExecutor for ShellTool {
             description: if cfg!(windows) { "Run a command with cmd.exe from the project root." } else { "Run a POSIX /bin/sh command from the project root. Use bash explicitly for Bash syntax." }.to_owned(),
             parameters_schema: json!({
                 "type": "object",
-                "required": ["command", "call_id"],
+                "required": ["command"],
                 "properties": {
                     "command": {"type": "string"},
-                    "call_id": {"type": "string"},
                     "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": self.timeout_seconds}
                 }
             }),
@@ -73,13 +72,7 @@ impl ToolExecutor for ShellTool {
                     BelltowerError::Tool("missing string argument `command`".to_owned())
                 })?
                 .to_owned();
-            let call_id = arguments
-                .get("call_id")
-                .and_then(Value::as_str)
-                .ok_or_else(|| {
-                    BelltowerError::Tool("missing string argument `call_id`".to_owned())
-                })?
-                .to_owned();
+            let call_id = context.call_id;
             let timeout_seconds = arguments
                 .get("timeout_seconds")
                 .and_then(Value::as_u64)
@@ -129,7 +122,7 @@ impl ToolExecutor for ShellTool {
                     let capture_truncated = result.truncated();
                     Ok(ToolResultEnvelope {
                         images: Vec::new(),
-                        call_id: bt_core::ToolCallId::new(call_id),
+                        call_id,
                         tool_name: "shell".to_owned(),
                         is_error: !result.is_success(),
                         output: json!({
@@ -149,7 +142,7 @@ impl ToolExecutor for ShellTool {
                 Err(error) if error.kind() == processkit::ErrorKind::Cancelled => {
                     Ok(ToolResultEnvelope {
                         images: Vec::new(),
-                        call_id: bt_core::ToolCallId::new(call_id),
+                        call_id,
                         tool_name: "shell".to_owned(),
                         is_error: true,
                         output: json!({
@@ -262,10 +255,9 @@ mod tests {
             .execute(
                 json!({
                     "command": format!("printf 'start\\n'; sleep 2; echo linger > {}", output_path),
-                    "call_id": "call-1",
                     "timeout_seconds": 1
                 }),
-                ToolContext::new(root.clone()),
+                ToolContext::new(root.clone(), bt_core::ToolCallId::new("test-call")),
             )
             .await
             .expect("shell result");
@@ -305,9 +297,9 @@ mod tests {
             shell.execute(
                 json!({
                     "command": format!("printf 'start\\n'; sleep 2; echo linger > {}", output_path),
-                    "call_id": "call-cancel",
                 }),
-                ToolContext::new(root.clone()).with_cancellation(cancellation),
+                ToolContext::new(root.clone(), bt_core::ToolCallId::new("test-call"))
+                    .with_cancellation(cancellation),
             ),
         )
         .await
@@ -330,10 +322,9 @@ mod tests {
             .execute(
                 json!({
                     "command": "true",
-                    "call_id": "call-too-long",
                     "timeout_seconds": 4,
                 }),
-                ToolContext::new(root),
+                ToolContext::new(root, bt_core::ToolCallId::new("test-call")),
             )
             .await
             .expect_err("override above configured maximum must fail");
@@ -349,9 +340,8 @@ mod tests {
             .execute(
                 json!({
                     "command": "yes belltower-output | head -n 10000",
-                    "call_id": "call-bounded-output",
                 }),
-                ToolContext::new(root),
+                ToolContext::new(root, bt_core::ToolCallId::new("test-call")),
             )
             .await
             .expect("bounded shell result");
@@ -374,9 +364,8 @@ mod tests {
             .execute(
                 json!({
                     "command": "echo \"quoted value\" & echo metachar-ok",
-                    "call_id": "call-windows-shell",
                 }),
-                ToolContext::new(root),
+                ToolContext::new(root, bt_core::ToolCallId::new("test-call")),
             )
             .await
             .expect("cmd.exe shell result");
@@ -410,9 +399,8 @@ mod tests {
             shell.execute(
                 json!({
                     "command": delayed_marker,
-                    "call_id": "call-windows-tree",
                 }),
-                ToolContext::new(root),
+                ToolContext::new(root, bt_core::ToolCallId::new("test-call")),
             ),
         )
         .await
@@ -443,9 +431,9 @@ mod tests {
             ShellTool::new(5).execute(
                 json!({
                     "command": windows_delayed_marker_command(&marker, 2),
-                    "call_id": "call-windows-cancel",
                 }),
-                ToolContext::new(root).with_cancellation(cancellation),
+                ToolContext::new(root, bt_core::ToolCallId::new("test-call"))
+                    .with_cancellation(cancellation),
             ),
         )
         .await

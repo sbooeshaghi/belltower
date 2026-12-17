@@ -318,18 +318,17 @@ The runtime must support:
 - replay of approval decisions
 - explicit human-input pauses through `ask`
 
-The current approval path now uses approval requirement plus tool metadata
-instead of only hardcoded tool-name checks.
-That is the right direction.
+The [tool policy](../architecture/tool-policy.md#relationship-to-approvals)
+uses the approval requirement and tool metadata. A pending request records its
+fingerprint, argument hash, redacted argument preview, requirement, metadata,
+initiator, surface and any registry or policy identifiers. Its resolution
+refers back to the request fingerprint.
 
-Approval requests now persist a durable request snapshot, not just the fact that
-something is pending. The snapshot records the request fingerprint, an argument
-hash, a redacted argument preview, the approval requirement, tool metadata,
-initiator, surface, and optional registry/policy identifiers as they existed at
-request time. Approval resolution is a separate durable record tied back to the
-request fingerprint. This distinction matters: an old approval must remain
-explainable and resumable even if the live tool registry, MCP inventory, or
-policy wording changes later.
+A provider’s call ID travels in the execution context. A tool can also
+declare its own argument named `call_id`. The approval covers that value
+and all nested fields, including values redacted in the preview. If the
+saved fingerprint no longer matches the recorded arguments, deny the
+request and ask the agent to try again.
 
 A participant can enable automatic approval for one live chat. The local session
 store commits that grant and its operator event together. Restarting the server

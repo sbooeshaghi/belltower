@@ -7843,6 +7843,17 @@ async fn inspection_contract_min_reconstructs_canonical_session_truth() {
         "mcp_fixture_echo_remote"
     );
 
+    let expected =
+        json!({"text":"remote hello","call_id":"batch","samples":[{"call_id":"sample"}]});
+    let snapshot = mcp_queue.inspection.pending_approvals[0]
+        .request_snapshot
+        .as_ref()
+        .unwrap();
+    assert_eq!(
+        snapshot.redacted_arguments_preview.as_ref(),
+        Some(&expected)
+    );
+
     drop(server);
     let restarted = spawn_server_with_database_path(config, &database).await;
     let client = api_client(&restarted);
@@ -7970,6 +7981,7 @@ async fn inspection_contract_min_reconstructs_canonical_session_truth() {
         [MessagePart::ToolResult { result }]
             if result.call_id == ToolCallId::new("call-mcp-approval")
                 && result.output["echoed"] == "remote hello"
+                && result.output["received"] == expected
     )));
     assert!(
         messages
@@ -8156,6 +8168,7 @@ async fn inspection_contract_min_reconstructs_canonical_session_truth() {
             if *call_id == ToolCallId::new("call-mcp-approval")
                 && tool_name == "mcp_fixture_echo_remote"
                 && result.output["echoed"] == "remote hello"
+                && result.output["received"] == expected
     )));
 
     let bundle = client
@@ -8497,10 +8510,10 @@ async fn built_system_prompt_includes_runtime_context_instructions_and_plan() {
         .get("plan")
         .expect("opted-in plan tool")
         .execute(
-            json!({"call_id":"plan-1", "action":"create", "items":[
+            json!({"action":"create", "items":[
                 {"id":"p1", "content":"Read Cargo.toml", "status":"in_progress"}
             ]}),
-            bt_core::ToolContext::new(project_root.clone()),
+            bt_core::ToolContext::new(project_root.clone(), bt_core::ToolCallId::new("test-call")),
         )
         .await
         .expect("save plan");
@@ -8584,8 +8597,8 @@ async fn built_system_prompt_includes_runtime_context_instructions_and_plan() {
         .get("inspect")
         .unwrap()
         .execute(
-            json!({"call_id":"inspect-1", "query":"plan"}),
-            bt_core::ToolContext::new(project_root),
+            json!({"query":"plan"}),
+            bt_core::ToolContext::new(project_root, bt_core::ToolCallId::new("test-call")),
         )
         .await
         .unwrap();
@@ -8745,7 +8758,7 @@ async fn approval_round_trip_executes_tool_and_continues_turn() {
                 && message["tool_calls"][0]["id"] == "call-approval"
                 && message["tool_calls"][0]["type"] == "function"
                 && message["tool_calls"][0]["function"]["name"] == "shell"
-                && !message["tool_calls"][0]["function"]["arguments"]
+                && message["tool_calls"][0]["function"]["arguments"]
                     .as_str()
                     .expect("function arguments string")
                     .contains("model-call-id")
@@ -8866,17 +8879,21 @@ async fn approval_round_trip_executes_tool_and_continues_turn() {
 
 #[tokio::test]
 async fn once_approval_does_not_authorize_repeated_identical_request() {
-    repeated_approval(false).await;
+    repeated_approval(false, false).await;
 }
 
 #[tokio::test]
 async fn automatic_chat_approval_resumes_then_records_policy_decisions() {
-    repeated_approval(true).await;
+    repeated_approval(true, false).await;
+    repeated_approval(true, true).await;
 }
 
-async fn repeated_approval(automatic: bool) {
+async fn repeated_approval(automatic: bool, restart_after_disable: bool) {
     let mock_provider = spawn_mock_repeated_approval_provider().await;
-    let server = spawn_server(config_for_mock_provider(&mock_provider.base_url)).await;
+    let config = config_for_mock_provider(&mock_provider.base_url);
+    let storage = TempDir::new().unwrap();
+    let database = storage.path().join("sessions.sqlite");
+    let server = spawn_server_with_database_path(config.clone(), &database).await;
     let client = Client::new();
     let project_root = tempfile::TempDir::new().expect("project root");
 
@@ -8994,6 +9011,39 @@ async fn repeated_approval(automatic: bool) {
                 .json::<bool>()
                 .await
                 .unwrap()
+        );
+        let server = if restart_after_disable {
+            drop(server);
+            spawn_server_with_database_path(config, &database).await
+        } else {
+            server
+        };
+        let api = api_client(&server);
+        let id = created.session.session_id;
+        api.send_message(
+            id,
+            &SendMessageRequest {
+                branch_id: created.branch.branch_id,
+                message: Message::text(Role::User, "run it again"),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            settle(&api, id).await,
+            SessionRuntimeState::WaitingOnApproval
+        );
+        assert_ne!(server.approval_seq(id), decision.request_seq);
+        let events = server.runtime.all_events(id).unwrap();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(
+                    &e.payload,
+                    EventPayload::ToolExecutionFinished {call_id: recorded, ..} if *recorded == call_id
+                ))
+                .count(),
+            2
         );
         return;
     }
@@ -11319,11 +11369,22 @@ async fn a_busy_agent_receives_progress_and_the_childs_final_answer_without_wait
             crate::agent_tools::register_agent_tools(&mut tools, state.clone(), id, branch);
             tools.get("send_agent_message").unwrap()
         };
-        let context = || bt_core::ToolContext::new(project.path().to_str().unwrap().into());
-        messenger(id, branch).execute(json!({
-            "call_id": "ask-reviewer", "kind": "question", "text": "Can we finish the analysis?",
-            "target_session_id": child_id, "target_branch_id": child_branch
-        }), context()).await.unwrap();
+        let context = || {
+            bt_core::ToolContext::new(
+                project.path().to_str().unwrap().into(),
+                bt_core::ToolCallId::new("test-call"),
+            )
+        };
+        messenger(id, branch)
+            .execute(
+                json!({
+                    "kind": "question", "text": "Can we finish the analysis?",
+                    "target_session_id": child_id, "target_branch_id": child_branch
+                }),
+                context(),
+            )
+            .await
+            .unwrap();
         child_model
             .request_seen
             .wait_for(|seen| *seen)
@@ -11332,7 +11393,7 @@ async fn a_busy_agent_receives_progress_and_the_childs_final_answer_without_wait
         messenger(child_id, child_branch)
             .execute(
                 json!({
-                    "call_id": "send-progress", "kind": "progress", "text": NOTE,
+                    "kind": "progress", "text": NOTE,
                     "target_session_id": id, "target_branch_id": branch
                 }),
                 context(),
@@ -12538,7 +12599,8 @@ async fn spawn_mock_repeated_approval_provider() -> MockProvider {
     ) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
         state.requests.lock().expect("requests lock").push(payload);
         let request_index = state.counter.fetch_add(1, Ordering::SeqCst);
-        let events = if request_index < 2 {
+        // The first task repeats a call, completes, then the next task repeats it again.
+        let events = if matches!(request_index, 0 | 1 | 3) {
             vec![
                 Event::default().data(
                     "{\"choices\":[{\"delta\":{\"reasoning\":\"fixture reasoning\",\"tool_calls\":[{\"index\":0,\"id\":\"call-approval-repeat\",\"function\":{\"name\":\"shell\",\"arguments\":\"{\\\"command\\\":\\\"printf approved\\\",\\\"call_id\\\":\\\"model-call-id\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}",
@@ -12716,6 +12778,7 @@ async fn spawn_mock_inspection_contract_provider() -> MockProvider {
             tools.iter().any(|tool| {
                 tool["function"]["name"] == "mcp_fixture_echo_remote"
                     && tool["function"]["parameters"]["properties"]["text"]["type"] == "string"
+                    && tool["function"]["parameters"]["properties"]["call_id"]["type"] == "string"
             })
         });
         state.requests.lock().expect("requests lock").push(payload);
@@ -12735,9 +12798,11 @@ async fn spawn_mock_inspection_contract_provider() -> MockProvider {
                 Event::default().data("[DONE]"),
             ],
             2 if offers_echo => vec![
-                Event::default().data(
-                    "{\"choices\":[{\"delta\":{\"reasoning\":\"fixture reasoning\",\"tool_calls\":[{\"index\":0,\"id\":\"call-mcp-approval\",\"function\":{\"name\":\"mcp_fixture_echo_remote\",\"arguments\":\"{\\\"text\\\":\\\"remote hello\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}",
-                ),
+                Event::default().data(json!({"choices":[{"delta":{"reasoning":"fixture reasoning","tool_calls":[{
+                    "index":0,"id":"call-mcp-approval","function":{
+                        "name":"mcp_fixture_echo_remote",
+                        "arguments":json!({"text":"remote hello","call_id":"batch","samples":[{"call_id":"sample"}]}).to_string()}}]},
+                    "finish_reason":"tool_calls"}]}).to_string()),
                 Event::default().data("[DONE]"),
             ],
             _ => vec![
@@ -12814,7 +12879,9 @@ async fn spawn_mock_http_mcp_server() -> MockHttpMcpServer {
                     "inputSchema": {
                         "type": "object",
                         "properties": {
-                            "text": { "type": "string" }
+                            "text": { "type": "string" },
+                            "call_id": {"type":"string"},
+                            "samples": {"type":"array"}
                         },
                         "required": ["text"],
                         "additionalProperties": false
@@ -12835,7 +12902,8 @@ async fn spawn_mock_http_mcp_server() -> MockHttpMcpServer {
                         "text": format!("echo: {text}")
                     }],
                     "structuredContent": {
-                        "echoed": text
+                        "echoed": text,
+                        "received": request["params"]["arguments"]
                     },
                     "isError": false
                 })

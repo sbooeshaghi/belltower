@@ -655,10 +655,7 @@ impl TurnLoop {
             let messages = response
                 .tool_calls
                 .into_iter()
-                .map(|mut call| {
-                    call.arguments = normalize_tool_arguments(call.arguments);
-                    Message::from_part(Role::Assistant, MessagePart::ToolCall { call })
-                })
+                .map(|call| Message::from_part(Role::Assistant, MessagePart::ToolCall { call }))
                 .collect::<Vec<_>>();
             let batch_span = (messages.len() > 1).then(bt_core::SpanId::new);
             let start = result.tool_results.len();
@@ -998,8 +995,9 @@ impl TurnLoop {
                 )));
             }
             let execution = tool.execute(
-                execution_arguments(tool_call),
+                tool_call.arguments.clone(),
                 ToolContext {
+                    call_id: tool_call.call_id.clone(),
                     project_root: project_root.clone(),
                     session_id: Some(tool_call.session_id),
                     cancellation: cancellation.clone(),
@@ -1175,16 +1173,6 @@ struct ParsedToolCall {
     arguments: Value,
 }
 
-fn normalize_tool_arguments(arguments: Value) -> Value {
-    match arguments {
-        Value::Object(mut object) => {
-            object.remove("call_id");
-            Value::Object(object)
-        }
-        other => other,
-    }
-}
-
 fn tool_error_result(
     tool_call: &ParsedToolCall,
     error: bt_core::BelltowerError,
@@ -1233,19 +1221,6 @@ fn tool_result_message(result: ToolResultEnvelope) -> Message {
         role: Role::Tool,
         parts: vec![MessagePart::ToolResult { result }],
         created_at: time::OffsetDateTime::now_utc(),
-    }
-}
-
-fn execution_arguments(tool_call: &ParsedToolCall) -> Value {
-    match tool_call.arguments.clone() {
-        Value::Object(mut object) => {
-            object.insert("call_id".to_owned(), json!(tool_call.call_id.to_string()));
-            Value::Object(object)
-        }
-        value => json!({
-            "call_id": tool_call.call_id.to_string(),
-            "input": value,
-        }),
     }
 }
 
@@ -2340,7 +2315,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn model_supplied_call_id_is_ignored_for_execution_and_replay() {
+    async fn model_argument_call_id_is_preserved_without_replacing_provider_identity() {
         let root = TempDir::new().expect("tempdir");
         let project_root =
             Utf8PathBuf::from_path_buf(root.path().to_path_buf()).expect("utf8 path");
@@ -2389,7 +2364,7 @@ mod tests {
             .find_map(|message| message.tool_call())
             .expect("tool call message");
         assert_eq!(tool_call.call_id, "call-provider");
-        assert!(tool_call.arguments.get("call_id").is_none());
+        assert_eq!(tool_call.arguments["call_id"], "call-model");
         assert_eq!(result.tool_results[0].call_id.to_string(), "call-provider");
         assert_eq!(
             std::fs::read_to_string(project_root.join("note.txt").as_std_path()).expect("file"),

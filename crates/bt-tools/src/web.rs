@@ -118,7 +118,7 @@ impl ToolExecutor for WebSearchTool {
                 .to_owned(),
             parameters_schema: json!({
                 "type": "object",
-                "required": ["query", "call_id"],
+                "required": ["query"],
                 "properties": {
                     "query": {
                         "type": "string",
@@ -135,7 +135,6 @@ impl ToolExecutor for WebSearchTool {
                         "description": "Optional domain constraint such as example.org."
                     },
                     "backend": { "type": "string", "description": backend_help },
-                    "call_id": {"type": "string"}
                 }
             }),
             metadata: web_metadata(vec![
@@ -157,7 +156,7 @@ impl ToolExecutor for WebSearchTool {
 
     fn execute(&self, arguments: Value, context: ToolContext) -> ToolFuture<'_> {
         Box::pin(async move {
-            let call_id = required_string(&arguments, "call_id")?;
+            let call_id = context.call_id;
             let query = required_string(&arguments, "query")?;
             let max_results = arguments
                 .get("max_results")
@@ -192,7 +191,7 @@ impl ToolExecutor for WebSearchTool {
             };
             Ok(ToolResultEnvelope {
                 images: Vec::new(),
-                call_id: ToolCallId::new(call_id),
+                call_id,
                 tool_name: "web_search".to_owned(),
                 is_error: false,
                 output: serde_json::to_value(response).map_err(json_error)?,
@@ -239,7 +238,7 @@ impl ToolExecutor for WebFetchTool {
                 .to_owned(),
             parameters_schema: json!({
                 "type": "object",
-                "required": ["url", "call_id"],
+                "required": ["url"],
                 "properties": {
                     "url": {
                         "type": "string",
@@ -256,7 +255,6 @@ impl ToolExecutor for WebFetchTool {
                         "maximum": MAX_TOOL_RESULT_BYTES,
                         "description": "Maximum excerpt bytes returned to the model. Readable HTML is extracted before this limit."
                     },
-                    "call_id": {"type": "string"}
                 }
             }),
             metadata: web_metadata(vec![
@@ -292,7 +290,7 @@ impl ToolExecutor for WebFetchTool {
 
     fn execute(&self, arguments: Value, context: ToolContext) -> ToolFuture<'_> {
         Box::pin(async move {
-            let call_id = required_string(&arguments, "call_id")?;
+            let call_id = context.call_id;
             let url = required_string(&arguments, "url")?;
             if !arguments["save_to"].is_null() {
                 return Err(BelltowerError::Tool(
@@ -514,13 +512,13 @@ fn missing_web_key(config: &WebBackendConfig) -> BelltowerError {
 
 fn web_tool_error(
     tool: &str,
-    call_id: String,
+    call_id: ToolCallId,
     backend: &str,
     error: BelltowerError,
 ) -> ToolResultEnvelope {
     ToolResultEnvelope {
         images: Vec::new(),
-        call_id: ToolCallId::new(call_id),
+        call_id,
         tool_name: tool.to_owned(),
         is_error: true,
         output: json!({ "backend": backend, "error": { "class": error.class(), "code": error.code(),
@@ -576,7 +574,6 @@ mod tests {
         assert_eq!(search_spec.metadata.risk_class, ToolRiskClass::Moderate);
         let requirement = search.approval_requirement(&json!({
             "query": "belltower agent harness",
-            "call_id": "call-search"
         }));
         match requirement {
             ApprovalRequirement::Conditional { description } => {
@@ -591,7 +588,6 @@ mod tests {
         assert_eq!(fetch_spec.metadata.risk_class, ToolRiskClass::Moderate);
         let requirement = fetch.approval_requirement(&json!({
             "url": "https://example.com",
-            "call_id": "call-fetch"
         }));
         match requirement {
             ApprovalRequirement::Conditional { description } => {

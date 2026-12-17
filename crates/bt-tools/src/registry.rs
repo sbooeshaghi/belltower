@@ -5,7 +5,6 @@ use crate::{
 use bt_core::{
     BelltowerConfig, SessionToolMode, ToolResultEnvelope, ToolSpec, traits::ToolExecutor,
 };
-use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -125,21 +124,14 @@ impl BuiltInToolRegistry {
 }
 
 fn sanitize_model_facing_spec(mut spec: ToolSpec) -> ToolSpec {
-    let Some(schema) = spec.parameters_schema.as_object_mut() else {
-        return spec;
-    };
-
-    if let Some(required) = schema.get_mut("required").and_then(Value::as_array_mut) {
-        required.retain(|entry| entry.as_str() != Some("call_id"));
+    if spec.name == "web_search"
+        && let Some(properties) = spec
+            .parameters_schema
+            .get_mut("properties")
+            .and_then(serde_json::Value::as_object_mut)
+    {
+        properties.remove("backend");
     }
-
-    if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
-        properties.remove("call_id");
-        if spec.name == "web_search" {
-            properties.remove("backend");
-        }
-    }
-
     spec
 }
 
@@ -230,6 +222,7 @@ mod tests {
     fn deferred_tools_are_hidden_when_catalogue_is_present() {
         let mut registry = BuiltInToolRegistry::default();
         registry.register(DeferredTool);
+        assert_eq!(registry.specs(), vec![DeferredTool.spec()]);
         registry.register(crate::CatalogueTool::new(registry.descriptors()));
 
         let visible = registry

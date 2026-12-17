@@ -53,14 +53,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )?)?,
         WorkspaceRequest::Execute {
             name,
+            call_id,
             arguments,
             timeout_seconds,
-        } => execute(root, &name, arguments, timeout_seconds, None).await?,
+        } => execute(root, &name, call_id, arguments, timeout_seconds, None).await?,
         WorkspaceRequest::Write {
+            call_id,
             arguments,
             expected_hash,
             timeout_seconds,
-        } => execute(root, "write", arguments, timeout_seconds, expected_hash).await?,
+        } => {
+            execute(
+                root,
+                "write",
+                call_id,
+                arguments,
+                timeout_seconds,
+                expected_hash,
+            )
+            .await?
+        }
     };
     serde_json::to_writer(io::stdout().lock(), &value)?;
     Ok(())
@@ -69,6 +81,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 async fn execute(
     root: &Utf8Path,
     name: &str,
+    call_id: bt_core::ToolCallId,
     arguments: serde_json::Value,
     timeout_seconds: u64,
     expected_file_hash: Option<PortableHash>,
@@ -87,7 +100,7 @@ async fn execute(
         let _ = io::stdin().read(&mut [0]);
         closed.cancel();
     });
-    let mut context = ToolContext::new(root.to_owned()).with_cancellation(signal);
+    let mut context = ToolContext::new(root.to_owned(), call_id).with_cancellation(signal);
     context.expected_file_hash = expected_file_hash;
     Ok(serde_json::to_value(
         tool.execute(arguments, context).await?,

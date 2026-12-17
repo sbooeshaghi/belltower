@@ -1,7 +1,7 @@
 use super::{FILE_LIMIT, Workspace, files};
 use bt_core::{
-    ApprovalRequirement, BelltowerError, CancellationSignal, Result, ToolCallId, ToolContext,
-    ToolExecutor, ToolFuture, ToolResultEnvelope, ToolSpec,
+    ApprovalRequirement, BelltowerError, CancellationSignal, Result, ToolContext, ToolExecutor,
+    ToolFuture, ToolResultEnvelope, ToolSpec,
 };
 use bt_tools::download_https;
 use serde_json::{Value, json};
@@ -13,7 +13,7 @@ pub(super) struct WorkspaceFetch {
 }
 
 impl WorkspaceFetch {
-    async fn save(&self, args: &Value, context: ToolContext) -> Result<Value> {
+    async fn save(&self, args: &Value, context: &ToolContext) -> Result<Value> {
         let url = args["url"]
             .as_str()
             .ok_or_else(|| BelltowerError::Tool("Expected a URL".into()))?;
@@ -84,13 +84,10 @@ impl ToolExecutor for WorkspaceFetch {
             return self.reader.execute(args, context);
         }
         Box::pin(async move {
-            let call_id = args["call_id"]
-                .as_str()
-                .ok_or_else(|| BelltowerError::Tool("Missing call_id".into()))?;
-            let result = self.save(&args, context).await;
+            let result = self.save(&args, &context).await;
             Ok(ToolResultEnvelope {
                 images: Vec::new(),
-                call_id: ToolCallId::new(call_id),
+                call_id: context.call_id,
                 tool_name: "web_fetch".into(),
                 is_error: result.is_err(),
                 output: result.unwrap_or_else(|error| json!({
@@ -117,12 +114,15 @@ mod tests {
         let mut registry = BuiltInToolRegistry::new();
         Workspace::Local.route_tools(&mut registry, 10);
         let tool = registry.get("web_fetch").unwrap();
-        let context = ToolContext::new(root.path().to_str().unwrap().into());
+        let context = ToolContext::new(
+            root.path().to_str().unwrap().into(),
+            bt_core::ToolCallId::new("test-call"),
+        );
         // An invalid format makes the excerpt reader return before any network call.
         for args in [
-            json!({"url":"https://example.invalid","format":"invalid","call_id":"c"}),
-            json!({"url":"https://example.invalid","format":"invalid","save_to":null,"call_id":"c"}),
-            json!({"url":"https://example.invalid","format":"invalid","save_to":"null","call_id":"c"}),
+            json!({"url":"https://example.invalid","format":"invalid"}),
+            json!({"url":"https://example.invalid","format":"invalid","save_to":null}),
+            json!({"url":"https://example.invalid","format":"invalid","save_to":"null"}),
         ] {
             assert!(
                 !matches!(tool.approval_requirement(&args), ApprovalRequirement::Conditional { description } if description.contains("workspace file"))
@@ -133,7 +133,7 @@ mod tests {
                 "{error}"
             );
         }
-        let explicit = json!({"url":"http://example.invalid","save_to":"./null","call_id":"c"});
+        let explicit = json!({"url":"http://example.invalid","save_to":"./null"});
         assert!(matches!(
             tool.approval_requirement(&explicit),
             ApprovalRequirement::Conditional { .. }
@@ -156,13 +156,16 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let url = "https://example.invalid/figure?a=1&b=2";
         let path = "figure 1.jpg";
-        let ctx = ToolContext::new(root.path().to_str().unwrap().into());
+        let ctx = ToolContext::new(
+            root.path().to_str().unwrap().into(),
+            bt_core::ToolCallId::new("test-call"),
+        );
         for (field, value) in [
             ("format", json!("raw")),
             ("max_bytes", json!(1024)),
             ("line", json!(220)),
         ] {
-            let mut args = json!({"url":url,"save_to":path,"call_id":"test"});
+            let mut args = json!({"url":url,"save_to":path});
             args[field] = value;
             let result = tool.execute(args, ctx.clone()).await.unwrap();
             assert!(result.is_error);
@@ -193,8 +196,11 @@ mod tests {
             json!(["string", "null"])
         );
         let root = tempfile::tempdir().unwrap();
-        let ctx = ToolContext::new(root.path().to_str().unwrap().into());
-        let args = json!({"url":"http://example.org/file", "save_to":"paper", "call_id":"test"});
+        let ctx = ToolContext::new(
+            root.path().to_str().unwrap().into(),
+            bt_core::ToolCallId::new("test-call"),
+        );
+        let args = json!({"url":"http://example.org/file", "save_to":"paper"});
         assert!(matches!(tool.approval_requirement(&args),
             ApprovalRequirement::Conditional { description } if description.contains("paper")));
         for path in ["paper", "../outside", ".cache/elan-init.sh", ""] {
@@ -215,7 +221,7 @@ mod tests {
         stop.cancel();
         let error = tool
             .execute(
-                json!({"url":"https://example.org/file", "save_to":"paper", "call_id":"test"}),
+                json!({"url":"https://example.org/file", "save_to":"paper"}),
                 ctx.with_cancellation(stop),
             )
             .await

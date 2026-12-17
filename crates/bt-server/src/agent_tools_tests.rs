@@ -1,9 +1,11 @@
 use super::*;
-use bt_core::{BelltowerConfig, ConnectionId, RelatedSessionMessageStatus, Role, SessionToolMode};
+use bt_core::{
+    BelltowerConfig, ConnectionId, RelatedSessionMessageStatus, Role, SessionToolMode, ToolCallId,
+};
 use tempfile::NamedTempFile;
 
 fn context() -> ToolContext {
-    ToolContext::new("/tmp/project".into())
+    ToolContext::new("/tmp/project".into(), bt_core::ToolCallId::new("test-call"))
 }
 
 fn fixture() -> (
@@ -75,7 +77,6 @@ async fn agent_tool_contract_requires_approval_and_shared_workspace_consent() {
     let error = spawn
         .execute(
             json!({
-                "call_id": "call-spawn",
                 "objective": "prove the theorem",
                 "allow_shared_workspace": false
             }),
@@ -118,7 +119,6 @@ async fn spawn_agent_inherits_the_parent_connection_and_model() {
         .expect("spawn agent tool")
         .execute(
             json!({
-                "call_id": "call-inherited-model-spawn",
                 "objective": "review the proof",
                 "display_name": "independent-reviewer",
                 "max_descendants": 0,
@@ -163,7 +163,7 @@ async fn spawn_agent_inherits_the_parent_connection_and_model() {
     let listed = child_tools
         .get("list_agents")
         .unwrap()
-        .execute(json!({"call_id":"list-reviewers"}), context())
+        .execute(json!({}), context())
         .await
         .unwrap();
     assert_eq!(listed.output["remaining_descendants"], 0);
@@ -216,7 +216,6 @@ async fn parent_and_child_exchange_durable_messages_through_model_tools() {
         .expect("parent send tool")
         .execute(
             json!({
-                "call_id": "call-question",
                 "target_session_id": child.session_id,
                 "target_branch_id": child_branch.branch_id,
                 "kind": "question",
@@ -237,7 +236,6 @@ async fn parent_and_child_exchange_durable_messages_through_model_tools() {
         .expect("child send tool")
         .execute(
             json!({
-                "call_id": "call-answer",
                 "target_session_id": parent.session_id,
                 "target_branch_id": parent_branch.branch_id,
                 "kind": "answer",
@@ -255,7 +253,6 @@ async fn parent_and_child_exchange_durable_messages_through_model_tools() {
         .expect("wait tool")
         .execute(
             json!({
-                "call_id": "call-wait",
                 "target_session_id": child.session_id,
                 "after_seq_id": 0,
                 "timeout_seconds": 1
@@ -323,7 +320,6 @@ async fn wait_agent_claims_wake_into_the_active_turn_without_a_duplicate_turn() 
         .expect("wait tool")
         .execute(
             json!({
-                "call_id": "call-wait-wake",
                 "target_session_id": child.session_id,
                 "after_seq_id": 0,
                 "timeout_seconds": 1
@@ -408,7 +404,6 @@ async fn agent_message_is_bound_to_the_active_sender_turn() {
         .expect("send tool")
         .execute(
             json!({
-                "call_id": "call-causal",
                 "target_session_id": child.session_id,
                 "target_branch_id": child_branch.branch_id,
                 "kind": "progress",
@@ -466,7 +461,6 @@ async fn agent_message_requires_an_active_sender_turn() {
         .expect("send tool")
         .execute(
             json!({
-                "call_id": "call-without-turn",
                 "target_session_id": child.session_id,
                 "target_branch_id": child_branch.branch_id,
                 "kind": "progress",
@@ -510,7 +504,7 @@ async fn repeated_child_reports_have_one_delivery_and_one_settlement() {
         .unwrap();
     let tools = registry(state.clone(), child.session_id, child_branch.branch_id);
     let send = tools.get("send_agent_message").unwrap();
-    let mut args = json!({"call_id":"one", "target_session_id":parent.session_id,
+    let mut args = json!({"target_session_id":parent.session_id,
         "target_branch_id":branch.branch_id, "text":"Inspecting the transcript"});
     assert!(
         send.execute(args.clone(), context())
@@ -522,9 +516,14 @@ async fn repeated_child_reports_have_one_delivery_and_one_settlement() {
     args["kind"] = json!("progress");
     let progress = send.execute(args.clone(), context()).await.unwrap();
     for id in ["two", "three"] {
-        args["call_id"] = json!(id);
         assert_eq!(
-            send.execute(args.clone(), context()).await.unwrap().output,
+            send.execute(
+                args.clone(),
+                ToolContext::new("/tmp/project".into(), ToolCallId::new(id))
+            )
+            .await
+            .unwrap()
+            .output,
             progress.output
         );
     }
@@ -536,9 +535,14 @@ async fn repeated_child_reports_have_one_delivery_and_one_settlement() {
     args["kind"] = json!("result");
     args["text"] = json!("A tagged B.");
     let result = send.execute(args.clone(), context()).await.unwrap();
-    args["call_id"] = json!("terminal-retry");
     assert_eq!(
-        send.execute(args.clone(), context()).await.unwrap().output,
+        send.execute(
+            args.clone(),
+            ToolContext::new("/tmp/project".into(), ToolCallId::new("terminal-retry"))
+        )
+        .await
+        .unwrap()
+        .output,
         result.output
     );
     args["in_reply_to"] = json!(objective.message_id);
@@ -645,7 +649,7 @@ async fn terminal_report_requires_a_choice_between_two_claimed_assignments_on_on
         .unwrap();
     let tools = registry(state.clone(), child.session_id, child_branch.branch_id);
     let send = tools.get("send_agent_message").unwrap();
-    let mut args = json!({"call_id":"report", "target_session_id":parent.session_id,
+    let mut args = json!({"target_session_id":parent.session_id,
         "target_branch_id":branch.branch_id, "kind":"error", "text":"The title is missing."});
     assert!(
         send.execute(args.clone(), context())
@@ -972,23 +976,14 @@ async fn mailbox_tools_accept_own_reads_and_reject_unrelated_sessions() {
         .expect("unrelated session");
     let tools = registry(state, session.session_id, branch.branch_id);
     let list = tools.get("list_agents").unwrap();
-    let implicit = list
-        .execute(json!({"call_id":"list-own"}), context())
-        .await
-        .unwrap();
+    let implicit = list.execute(json!({}), context()).await.unwrap();
     let explicit = list
-        .execute(
-            json!({"call_id":"list-own", "target_session_id":session.session_id}),
-            context(),
-        )
+        .execute(json!({"target_session_id":session.session_id}), context())
         .await
         .unwrap();
     assert_eq!(implicit.output, explicit.output);
     let outside = list
-        .execute(
-            json!({"call_id":"list-other", "target_session_id":unrelated.session_id}),
-            context(),
-        )
+        .execute(json!({"target_session_id":unrelated.session_id}), context())
         .await
         .unwrap_err();
     assert!(outside.to_string().contains("same lineage tree"));
@@ -997,7 +992,6 @@ async fn mailbox_tools_accept_own_reads_and_reject_unrelated_sessions() {
         .expect("send tool")
         .execute(
             json!({
-                "call_id": "call-send",
                 "target_session_id": unrelated.session_id,
                 "target_branch_id": unrelated_branch.branch_id,
                 "kind": "progress",
