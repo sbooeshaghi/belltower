@@ -21,7 +21,7 @@ use bt_tools::ShellTool;
 pub(super) async fn cancel_session(
     State(state): State<AppState>,
     Path(session_id): Path<SessionId>,
-    ApiJson(request): ApiJson<CancelSessionRequest>,
+    super::identity::ActorJson(request): super::identity::ActorJson<CancelSessionRequest>,
 ) -> Result<Response, ApiError> {
     let session = require_session(&state, session_id)?;
     let branch = require_branch(&state, session_id, request.branch_id, "branch")?;
@@ -51,15 +51,12 @@ pub(super) async fn steer_session(
 ) -> Result<StatusCode, ApiError> {
     let session = require_session(&state, session_id)?;
     let branch = require_branch(&state, session_id, request.branch_id, "branch")?;
-    let author = super::identity::actor(&headers)
-        .map(|subject| bt_core::ParticipantName::try_from(subject.to_owned()))
-        .transpose()
-        .map_err(|error| ApiError(bt_core::BelltowerError::Protocol(error.to_owned())))?;
+    let author = super::identity::verified_actor(&headers)?;
     state.runtime.steer_session(
         session.session_id,
         branch.branch_id,
         request.message,
-        author,
+        Some(author),
     )?;
     Ok(StatusCode::ACCEPTED)
 }

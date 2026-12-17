@@ -310,12 +310,13 @@ class PersonalWorkspaceTests(unittest.IsolatedAsyncioTestCase):
             private_path = self.native + "/sessions/" + private + "/chat"
             post = await cli.post(private_path, headers=auth, json={
                 "branch_id":opened["branch"]["branch_id"], "participant":GUEST,
-                "message_id":str(uuid.uuid4()), "text":"Private note"})
+                "message_id":str(uuid.uuid4()), "text":"Private note", "participants":{GUEST:"Fake"}})
             self.assertEqual(post.status, 200, await post.text())
             events = (await (await cli.get(private_path + "/history", headers=auth)).json())["events"]
             [author] = [e["payload"]["MessageAppended"]["message"]["participant"] for e in events
                         if "MessageAppended" in e["payload"]]
             self.assertEqual(author, OWNER)
+            self.assertFalse(any("SessionParticipantsRecorded" in e["payload"] for e in events))
             before = await self.client.get("/api/workspace", headers=self.guest)
             self.assertEqual(before.status, 404)
             listing = await self.client.get(self.base + "/chats", headers=self.owner)

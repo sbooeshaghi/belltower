@@ -76,6 +76,66 @@ fn chat_list_follows_last_activity() {
 }
 
 #[test]
+fn dormant_host_views_report_committed_roots_and_human_activity() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("journal.sqlite");
+    let mut store = SqliteSessionStore::open(&path).unwrap();
+    let (root, branch) = sample_session();
+    store.create_session(&root, &branch).unwrap();
+    let (mut child, sub) = sample_session();
+    child.parent_session_id = Some(root.session_id);
+    child.parent_branch_id = Some(branch.branch_id);
+    store.create_session(&child, &sub).unwrap();
+    let names = [("ada".into(), "Ada".into())].into();
+    store
+        .record_participants(root.session_id, branch.branch_id, names)
+        .unwrap();
+    assert_eq!(
+        store
+            .participant_directory(child.session_id)
+            .unwrap()
+            .unwrap()["ada"],
+        "Ada"
+    );
+    let mut user = Message::text(Role::User, "An observation");
+    user.participant = Some("ada".to_owned().try_into().unwrap());
+    let seq = store
+        .append_event(&EventEnvelope::new(
+            root.session_id,
+            branch.branch_id,
+            SpanKind::Session,
+            EventPayload::MessageAppended { message: user },
+        ))
+        .unwrap();
+    store
+        .append_event(&EventEnvelope::new(
+            root.session_id,
+            branch.branch_id,
+            SpanKind::Session,
+            EventPayload::MessageAppended {
+                message: Message::text(Role::Assistant, "Thanks"),
+            },
+        ))
+        .unwrap();
+    drop(store);
+    let db =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    let roots: i64 = db
+        .query_row("SELECT count(*) FROM host_chat_directory", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(roots, 1);
+    let activity: i64 = db.query_row(
+        "SELECT max(m.seq_id) FROM host_message_activity m JOIN host_chat_directory s USING(session_id)
+         WHERE s.session_id=?1 AND s.display_name='demo' AND NOT s.empty AND m.participant='ada'",
+        [root.session_id.to_string()], |row| row.get(0)
+    ).unwrap();
+    assert_eq!(activity, seq);
+}
+
+#[test]
 fn unnamed_chat_uses_first_user_text_without_writing_on_read() {
     let mut store = SqliteSessionStore::open_in_memory().unwrap();
     let (mut session, branch) = sample_session();

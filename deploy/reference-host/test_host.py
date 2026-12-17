@@ -199,7 +199,9 @@ class HostedTests(HostedCase):
         async def location(request):
             return web.json_response({"root_session_id":root, "active_branch_id":branch})
         async def message(request):
-            body = await request.json()
+            envelope = await request.json()
+            self.assertEqual(envelope["participants"], {"Guest":"Guest", "Owner":"Owner"})
+            body = envelope["request"]
             if "message" in body:
                 self.assertNotIn("participant", body["message"])
             else:
@@ -221,7 +223,7 @@ class HostedTests(HostedCase):
                 file = await self.client.get(chat+"/file?path=sample.csv"+suffix, headers=guest)
                 self.assertEqual(await file.read(), b"count\n3\n")
             sent = await self.client.post(chat+"/chat", headers=guest,
-                json={"text":"hello", "participant":"Owner", "branch_id":branch})
+                json={"text":"hello", "participant":"Owner", "branch_id":branch, "participants":{"Other":"Fake"}})
             self.assertEqual((await sent.json())["actor"], "Guest")
             body = {"branch_id":branch, "message":{"role":"User", "participant":"Owner",
                     "parts":[{"Text":{"text":"@agent count rows"}}]}}
@@ -251,7 +253,7 @@ class HostedTests(HostedCase):
             return web.json_response({"entries":["sample.csv"]})
 
         async def message(request):
-            body = await request.json()
+            body = (await request.json())["request"]
             self.assertNotIn("participant", body["message"])
             return web.json_response({"actor": request.headers["X-Belltower-Actor"]})
 
@@ -297,8 +299,7 @@ class HostedTests(HostedCase):
               patch.object(workers, "personal", space, create=True),
               patch.object(workers, "project", return_value="/workspace", create=True),
               patch.object(workers, "catalog_lock", asyncio.Lock(), create=True),
-              patch.object(workers, "get", return_value=(self.issuer, "fixture")),
-              patch.object(workers, "set_participants")):
+              patch.object(workers, "get", return_value=(self.issuer, "fixture"))):
             for actor, member_first in (("Guest", False), ("Member", True)):
                 cookie = self.store.login(actor, actor)
                 headers = {"Cookie": COOKIE+"="+cookie, "Origin": ORIGIN, "X-Belltower-Workspace":"1",
@@ -530,12 +531,13 @@ class HostedTests(HostedCase):
             self.assertFalse(folder.exists())
             folder.mkdir()
             with closing(sqlite3.connect(folder / "journal.sqlite")) as db, db:
-                db.executescript("CREATE TABLE sessions(session_id,display_name,updated_at,parent_session_id,project_root);"
-                                 "CREATE TABLE events(session_id,event_kind);")
-                db.executemany("INSERT INTO events VALUES (?,'message.appended')", [(shared,), (direct,)])
-                db.executemany("INSERT INTO sessions VALUES (?,?,?,NULL,'/workspace/parent/Plots')", [
-                    (shared, "Shared", "2026-02-03"), (private, "Private", "2026-02-02"),
-                    (direct, "Pair", "2026-02-04"), (other_dm, "Personal", "2026-02-05"),
+                # Supply only the public read contract. The host must not need
+                # the controller's underlying event or session table layout.
+                db.executescript("CREATE TABLE rows(session_id,display_name,updated_at,empty,project_root);"
+                                 "CREATE VIEW host_chat_directory AS SELECT * FROM rows;")
+                db.executemany("INSERT INTO rows VALUES (?,?,?,?,'/workspace/parent/Plots')", [
+                    (shared, "Shared", "2026-02-03", 0), (private, "Private", "2026-02-02", 1),
+                    (direct, "Pair", "2026-02-04", 0), (other_dm, "Personal", "2026-02-05", 1),
                 ])
             visible = await (await self.client.get(path, headers=guest)).json()
             self.assertEqual([s["session_id"] for s in visible["sessions"]], [shared])
@@ -1098,7 +1100,7 @@ class HostedTests(HostedCase):
 
         native = web.Application()
         native.router.add_get("/sessions/" + root + "/location", location)
-        for action in ("approval-mode", "approve", "answer"):
+        for action in ("approval-mode", "approve", "answer", "chat"):
             native.router.add_route("*", "/sessions/" + root + "/" + action, mode)
         async with TestServer(native) as upstream:
             endpoint = str(upstream.make_url("/")).rstrip("/")
@@ -1140,19 +1142,12 @@ class HostedTests(HostedCase):
                 self.assertEqual(updates[2]["decision"]["Approved"], {
                     "decided_by":"owner", "scope":"Once", "source":{"kind":"human"},
                 })
-                directory = (
-                    self.base
-                    / space
-                    / "config"
-                    / "chat-participants"
-                    / (root + ".json")
-                )
-                self.assertEqual(json.loads(directory.read_text()), {"owner": "Mira"})
-                self.store.update_name("owner", "Renamed")
-                await self.client.post(path, json=body, headers=headers(owner))
-                self.assertEqual(
-                    json.loads(directory.read_text()), {"owner": "Renamed"}
-                )
+                for name in ("Mira", "Renamed"):
+                    self.store.update_name("owner", name)
+                    response = await self.client.post(root_path + "/chat", headers=headers(owner),
+                        json={"text":"Hi", "branch_id":branch, "participants":{"other":"Fake"}})
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(updates[-1]["participants"], {"owner":name})
                 self.assertTrue(
                     await (await self.client.get(path, headers=headers(owner))).json()
                 )
