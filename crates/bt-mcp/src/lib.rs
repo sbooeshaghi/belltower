@@ -215,6 +215,14 @@ impl McpServerHandle {
             return Ok(cached);
         }
 
+        self.refresh_tools(&mut slot, deadline).await
+    }
+
+    async fn refresh_tools(
+        &self,
+        slot: &mut Option<McpSession>,
+        deadline: TokioInstant,
+    ) -> Result<Vec<McpToolDescriptor>> {
         // Only put the session back after a complete exchange. Dropping an
         // interrupted stdio exchange closes its pipes and kills the child.
         let result = timeout_at(deadline, async {
@@ -228,6 +236,7 @@ impl McpServerHandle {
         let tools = match result {
             Ok(tools) => tools,
             Err(error) => {
+                *self.cached_tools.lock().await = None;
                 self.set_error(error.to_string()).await;
                 return Err(error);
             }
@@ -256,6 +265,7 @@ impl McpServerHandle {
                 "MCP server `{}` advertised duplicate tool names",
                 self.config.name
             ));
+            *self.cached_tools.lock().await = None;
             self.set_error(error.to_string()).await;
             return Err(error);
         }
@@ -274,30 +284,40 @@ impl McpServerHandle {
         let mut slot = timeout_at(deadline, self.session.lock())
             .await
             .map_err(|_| self.timeout_error("waiting for tool call", self.tool_call_timeout))?;
-        // Reload and discovery also own this lock. Never reconnect an executor to a
-        // new session without first validating its original descriptor.
-        if !self
-            .cached_tools
-            .lock()
-            .await
-            .as_ref()
-            .is_some_and(|tools| tools.contains(tool))
-        {
+        // A list_changed notification can be waiting on the transport even
+        // when the local cache looks current. Re-list under the same session
+        // lock as dispatch, without reconnecting or replaying tools/call.
+        if slot.is_none() {
+            return Err(BelltowerError::Tool(
+                "MCP session unloaded. Reload the tool inventory.".into(),
+            ));
+        }
+        let refresh_deadline = deadline.min(TokioInstant::now() + self.discovery_timeout);
+        let current = self.refresh_tools(&mut slot, refresh_deadline).await?;
+        if !current.contains(tool) {
             return Err(BelltowerError::Tool(format!(
                 "MCP tool `{}` changed or was unloaded. Request a new call.",
                 tool.qualified_name
             )));
         }
-        let mut session = slot.take().ok_or_else(|| {
-            BelltowerError::Tool(
-                "MCP session closed. Reload the tool inventory before retrying.".into(),
-            )
-        })?;
-        let result = timeout_at(deadline, session.call_tool(&tool.tool_name, arguments))
-            .await
-            .unwrap_or_else(|_| {
-                Err(self.timeout_error("tool call (outcome unknown)", self.tool_call_timeout))
-            });
+        if TokioInstant::now() >= deadline {
+            return Err(self.timeout_error("waiting for tool call", self.tool_call_timeout));
+        }
+        let mut session = slot
+            .take()
+            .expect("successful discovery retains the session");
+        let result = match timeout_at(deadline, session.call_tool(&tool.tool_name, arguments)).await
+        {
+            Ok(Ok(outcome)) => Ok(outcome),
+            Ok(Err(error @ BelltowerError::Tool(_))) => Err(error),
+            Ok(Err(error)) => Err(BelltowerError::Tool(format!(
+                "MCP tool call outcome unknown. Check the server before retrying. {error}"
+            ))),
+            Err(_) => Err(BelltowerError::Tool(format!(
+                "MCP server `{}` tool call timed out. The outcome is unknown. Check the server before retrying.",
+                self.config.name
+            ))),
+        };
         match &result {
             Ok(_) => {
                 *slot = Some(session);
@@ -467,6 +487,7 @@ impl HttpSession {
         Ok(Self {
             client: HttpClient::builder()
                 .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
                 .build()
                 .map_err(|error| BelltowerError::Protocol(error.without_url().to_string()))?,
             base_url: base_url.clone(),
@@ -578,7 +599,7 @@ fn rpc_result(mut frame: Value, id: u64) -> Result<Option<Value>> {
         return Ok(None);
     }
     if let Some(error) = frame.get("error") {
-        return Err(BelltowerError::Protocol(error.to_string()));
+        return Err(BelltowerError::Tool(error.to_string()));
     }
     frame
         .get_mut("result")
@@ -1135,6 +1156,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_live_schema_change_requires_a_fresh_request_before_dispatch() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let lists = Arc::new(AtomicUsize::new(0));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        let app = Router::new().route("/", post(move |Json(payload): Json<Value>| {
+            let result = match payload["method"].as_str().unwrap() {
+                "tools/list" => {
+                    let version = lists.fetch_add(1,Ordering::SeqCst).min(1);
+                    json!({"tools":[{"name":"compute","inputSchema":{"type":"object","title":format!("revision-{version}")}}]})
+                }
+                "tools/call" => {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    json!({"structuredContent":{"done":true}})
+                }
+                _ => json!({}),
+            };
+            async move { Json(json!({"jsonrpc":"2.0","id":payload["id"],"result":result})) }
+        }));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let handle = Arc::new(McpServerHandle::new(http_server_config(
+            Url::parse(&format!("http://{addr}/")).unwrap(),
+        )));
+        let original = handle.registered_tools().await.unwrap().remove(0);
+        let error = handle
+            .call_tool(&original.descriptor, json!({}))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("changed"));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let current = handle.registered_tools().await.unwrap().remove(0);
+        assert_ne!(
+            original.executor.registry_schema_hash(),
+            current.executor.registry_schema_hash()
+        );
+        let outcome = handle
+            .call_tool(&current.descriptor, json!({}))
+            .await
+            .unwrap();
+        assert_eq!(outcome.output["done"], true);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
     async fn descriptor_reports_ready_after_tool_discovery_caches_inventory() {
         let base_url = spawn_http_mcp_server().await;
         let handle = std::sync::Arc::new(McpServerHandle::new(http_server_config(base_url)));
@@ -1266,7 +1336,7 @@ mod tests {
     async fn stalled_tool_call_is_bounded_resets_session_and_marks_server_degraded() {
         let base_url = spawn_stalled_http_mcp_server("tools/call").await;
         let mut handle = McpServerHandle::new(http_server_config(base_url));
-        handle.tool_call_timeout = std::time::Duration::from_millis(30);
+        handle.tool_call_timeout = std::time::Duration::from_millis(200);
 
         let tool = handle.discover_tools().await.unwrap().remove(0);
         let queued = handle.session.lock().await;
@@ -1278,6 +1348,8 @@ mod tests {
             .await
             .expect_err("stalled call must time out");
         assert!(error.to_string().contains("timed out"));
+        assert!(error.to_string().contains("unknown"));
+        assert!(!error.retryable());
         assert!(handle.session.lock().await.is_none());
         let descriptor = handle.descriptor().await;
         assert!(matches!(
