@@ -12,16 +12,16 @@ use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Client as HttpClient, Url};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex;
-use tokio::time::{Instant as TokioInstant, timeout, timeout_at};
+use tokio::time::{Instant as TokioInstant, timeout_at};
 
+const MAX_RPC_BYTES: usize = 8 * 1024 * 1024;
 const MCP_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(5);
 const MCP_TOOL_CALL_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -105,7 +105,7 @@ impl McpRegistry {
 struct McpServerHandle {
     config: McpServerConfig,
     session: Mutex<Option<McpSession>>,
-    cached_tools: Mutex<Option<Vec<DiscoveredTool>>>,
+    cached_tools: Mutex<Option<Vec<McpToolDescriptor>>>,
     last_error: Mutex<Option<String>>,
     discovery_timeout: Duration,
     tool_call_timeout: Duration,
@@ -137,17 +137,11 @@ impl McpServerHandle {
 
         let cached_tools = self.cached_tools.lock().await.clone();
         if let Some(cached) = cached_tools {
-            return (
-                self.descriptor().await,
-                cached.into_iter().map(|tool| tool.descriptor).collect(),
-            );
+            return (self.descriptor().await, cached);
         }
 
         match self.discover_tools().await {
-            Ok(discovered) => (
-                self.base_descriptor(McpServerStatus::Ready),
-                discovered.into_iter().map(|tool| tool.descriptor).collect(),
-            ),
+            Ok(discovered) => (self.base_descriptor(McpServerStatus::Ready), discovered),
             Err(error) => (
                 self.base_descriptor(McpServerStatus::Degraded {
                     reason: error.to_string(),
@@ -196,17 +190,16 @@ impl McpServerHandle {
         Ok(discovered
             .into_iter()
             .map(|tool| McpRegisteredTool {
-                descriptor: tool.descriptor.clone(),
+                descriptor: tool.clone(),
                 executor: Arc::new(McpToolExecutor {
                     server: Arc::clone(self),
-                    descriptor: tool.descriptor,
-                    original_name: tool.original_name,
+                    descriptor: tool,
                 }) as Arc<dyn ToolExecutor>,
             })
             .collect())
     }
 
-    async fn discover_tools(&self) -> Result<Vec<DiscoveredTool>> {
+    async fn discover_tools(&self) -> Result<Vec<McpToolDescriptor>> {
         if !self.config.enabled {
             return Ok(Vec::new());
         }
@@ -242,47 +235,78 @@ impl McpServerHandle {
 
         let discovered = tools
             .into_iter()
-            .map(|tool| DiscoveredTool {
-                original_name: tool.name.clone(),
-                descriptor: McpToolDescriptor {
-                    server_name: self.config.name.clone(),
-                    tool_name: tool.name.clone(),
-                    qualified_name: qualify_tool_name(&self.config.name, &tool.name),
-                    description: format!(
-                        "[MCP:{}] {}",
-                        self.config.name,
-                        tool.description.unwrap_or(tool.name)
-                    ),
-                    parameters_schema: tool.input_schema,
-                },
+            .map(|tool| McpToolDescriptor {
+                server_name: self.config.name.clone(),
+                tool_name: tool.name.clone(),
+                qualified_name: qualify_tool_name(&self.config.name, &tool.name),
+                description: format!(
+                    "[MCP:{}] {}",
+                    self.config.name,
+                    tool.description.unwrap_or(tool.name)
+                ),
+                parameters_schema: tool.input_schema,
             })
             .collect::<Vec<_>>();
+        let mut names = BTreeSet::new();
+        if discovered
+            .iter()
+            .any(|tool| !names.insert(&tool.qualified_name))
+        {
+            let error = BelltowerError::Protocol(format!(
+                "MCP server `{}` advertised duplicate tool names",
+                self.config.name
+            ));
+            self.set_error(error.to_string()).await;
+            return Err(error);
+        }
 
         self.clear_error().await;
         *self.cached_tools.lock().await = Some(discovered.clone());
         Ok(discovered)
     }
 
-    async fn call_tool(&self, original_name: &str, arguments: Value) -> Result<McpCallOutcome> {
-        if !self.config.enabled {
-            return Err(BelltowerError::InvalidState(format!(
-                "MCP server `{}` is disabled",
-                self.config.name
+    async fn call_tool(
+        &self,
+        tool: &McpToolDescriptor,
+        arguments: Value,
+    ) -> Result<McpCallOutcome> {
+        let deadline = TokioInstant::now() + self.tool_call_timeout;
+        let mut slot = timeout_at(deadline, self.session.lock())
+            .await
+            .map_err(|_| self.timeout_error("waiting for tool call", self.tool_call_timeout))?;
+        // Reload and discovery also own this lock. Never reconnect an executor to a
+        // new session without first validating its original descriptor.
+        if !self
+            .cached_tools
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(|tools| tools.contains(tool))
+        {
+            return Err(BelltowerError::Tool(format!(
+                "MCP tool `{}` changed or was unloaded. Request a new call.",
+                tool.qualified_name
             )));
         }
-
-        let mut slot = self.session.lock().await;
-        let result = timeout(self.tool_call_timeout, async {
-            let mut session = McpSession::get_or_connect(&self.config, slot.take()).await?;
-            let result = session.call_tool(original_name, arguments).await?;
-            *slot = Some(session);
-            Ok(result)
-        })
-        .await
-        .unwrap_or_else(|_| Err(self.timeout_error("tool call", self.tool_call_timeout)));
+        let mut session = slot.take().ok_or_else(|| {
+            BelltowerError::Tool(
+                "MCP session closed. Reload the tool inventory before retrying.".into(),
+            )
+        })?;
+        let result = timeout_at(deadline, session.call_tool(&tool.tool_name, arguments))
+            .await
+            .unwrap_or_else(|_| {
+                Err(self.timeout_error("tool call (outcome unknown)", self.tool_call_timeout))
+            });
         match &result {
-            Ok(_) => self.clear_error().await,
-            Err(error) => self.set_error(error.to_string()).await,
+            Ok(_) => {
+                *slot = Some(session);
+                self.clear_error().await;
+            }
+            Err(error) => {
+                *self.cached_tools.lock().await = None;
+                self.set_error(error.to_string()).await;
+            }
         }
         result
     }
@@ -314,12 +338,6 @@ impl McpServerHandle {
     }
 }
 
-#[derive(Clone, Debug)]
-struct DiscoveredTool {
-    original_name: String,
-    descriptor: McpToolDescriptor,
-}
-
 #[derive(Clone, Debug, PartialEq)]
 struct McpCallOutcome {
     is_error: bool,
@@ -330,7 +348,6 @@ struct McpCallOutcome {
 struct McpToolExecutor {
     server: Arc<McpServerHandle>,
     descriptor: McpToolDescriptor,
-    original_name: String,
 }
 
 impl ToolExecutor for McpToolExecutor {
@@ -356,6 +373,13 @@ impl ToolExecutor for McpToolExecutor {
         }
     }
 
+    fn registry_schema_hash(&self) -> Option<String> {
+        // Include the configured destination but expose only its digest.
+        let mut identity = json!([self.server.config, self.descriptor]);
+        identity.sort_all_objects();
+        Some(format!("sha256:{:x}", Sha256::digest(identity.to_string())))
+    }
+
     fn approval_requirement(&self, _arguments: &Value) -> ApprovalRequirement {
         ApprovalRequirement::Conditional {
             description: format!(
@@ -368,10 +392,9 @@ impl ToolExecutor for McpToolExecutor {
     fn execute(&self, arguments: Value, context: ToolContext) -> ToolFuture<'_> {
         let server = Arc::clone(&self.server);
         let descriptor = self.descriptor.clone();
-        let original_name = self.original_name.clone();
         Box::pin(async move {
             let started = Instant::now();
-            let outcome = server.call_tool(&original_name, arguments).await?;
+            let outcome = server.call_tool(&descriptor, arguments).await?;
             Ok(ToolResultEnvelope {
                 images: Vec::new(),
                 call_id: context.call_id,
@@ -503,6 +526,10 @@ impl HttpSession {
             .client
             .post(self.base_url.clone())
             .headers(self.headers.clone())
+            .header(
+                reqwest::header::ACCEPT,
+                "application/json, text/event-stream",
+            )
             .json(&json!({
                 "jsonrpc": "2.0",
                 "id": id,
@@ -511,20 +538,20 @@ impl HttpSession {
             }))
             .send()
             .await
-            .map_err(|error| BelltowerError::Protocol(error.to_string()))?
+            .map_err(|error| BelltowerError::Protocol(error.without_url().to_string()))?
             .error_for_status()
-            .map_err(|error| BelltowerError::Protocol(error.to_string()))?;
-        let value = decode_http_rpc_response(response).await?;
-        if let Some(error) = value.get("error") {
-            return Err(BelltowerError::Protocol(error.to_string()));
-        }
-        Ok(value.get("result").cloned().unwrap_or_else(|| json!({})))
+            .map_err(|error| BelltowerError::Protocol(error.without_url().to_string()))?;
+        decode_http_rpc_response(response, id).await
     }
 
     async fn notify(&self, method: &str, params: Value) -> Result<()> {
         self.client
             .post(self.base_url.clone())
             .headers(self.headers.clone())
+            .header(
+                reqwest::header::ACCEPT,
+                "application/json, text/event-stream",
+            )
             .json(&json!({
                 "jsonrpc": "2.0",
                 "method": method,
@@ -532,51 +559,80 @@ impl HttpSession {
             }))
             .send()
             .await
-            .map_err(|error| BelltowerError::Protocol(error.to_string()))?
+            .map_err(|error| BelltowerError::Protocol(error.without_url().to_string()))?
             .error_for_status()
-            .map_err(|error| BelltowerError::Protocol(error.to_string()))?;
+            .map_err(|error| BelltowerError::Protocol(error.without_url().to_string()))?;
         Ok(())
     }
 }
 
-async fn decode_http_rpc_response(response: reqwest::Response) -> Result<Value> {
-    let content_type = response
+fn rpc_result(mut frame: Value, id: u64) -> Result<Option<Value>> {
+    if frame.get("method").is_some() || frame["id"].as_u64() != Some(id) {
+        return Ok(None);
+    }
+    if let Some(error) = frame.get("error") {
+        return Err(BelltowerError::Protocol(error.to_string()));
+    }
+    frame
+        .get_mut("result")
+        .map(Value::take)
+        .map(Some)
+        .ok_or_else(|| BelltowerError::Protocol("MCP response has no result or error".into()))
+}
+
+fn check_frame_size(bytes: usize) -> Result<()> {
+    if bytes > MAX_RPC_BYTES {
+        return Err(BelltowerError::Protocol(
+            "MCP response exceeded 8 MiB".into(),
+        ));
+    }
+    Ok(())
+}
+
+async fn decode_http_rpc_response(mut response: reqwest::Response, id: u64) -> Result<Value> {
+    let sse = response
         .headers()
         .get(CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    if content_type.starts_with("text/event-stream") {
-        let text = response
-            .text()
-            .await
-            .map_err(|error| BelltowerError::Protocol(error.to_string()))?;
-        return decode_sse_rpc_response(&text);
-    }
-    response
-        .json()
+        .is_some_and(|s| s.to_ascii_lowercase().starts_with("text/event-stream"));
+    let mut buffer = Vec::new();
+    let mut event = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
         .await
-        .map_err(|error| BelltowerError::Protocol(error.to_string()))
-}
-
-fn decode_sse_rpc_response(text: &str) -> Result<Value> {
-    let mut data = Vec::new();
-    for line in text.lines() {
-        let Some(rest) = line.trim_end_matches('\r').strip_prefix("data:") else {
-            continue;
-        };
-        let value = rest.strip_prefix(' ').unwrap_or(rest);
-        if value.trim() == "[DONE]" {
+        .map_err(|error| BelltowerError::Protocol(error.without_url().to_string()))?
+    {
+        if !sse {
+            check_frame_size(buffer.len() + chunk.len())?;
+            buffer.extend_from_slice(&chunk);
             continue;
         }
-        data.push(value.to_owned());
+        // An event can span chunks and lines. Dispatch at the blank line.
+        for part in chunk.split_inclusive(|b| *b == b'\n') {
+            check_frame_size(event.len() + buffer.len() + part.len())?;
+            buffer.extend_from_slice(part);
+            let Some(line) = buffer.strip_suffix(b"\n") else {
+                continue;
+            };
+            let line = line.strip_suffix(b"\r").unwrap_or(line);
+            if line.is_empty() && !event.is_empty() {
+                if let Some(result) = rpc_result(serde_json::from_slice(&event)?, id)? {
+                    return Ok(result);
+                }
+                event.clear();
+            } else if let Some(data) = line.strip_prefix(b"data:") {
+                event.extend_from_slice(data.strip_prefix(b" ").unwrap_or(data));
+                event.push(b'\n');
+            }
+            buffer.clear();
+        }
     }
-    if data.is_empty() {
-        return Err(BelltowerError::Protocol(
-            "streamable HTTP MCP response did not contain SSE data".to_owned(),
-        ));
+    if !sse && let Some(result) = rpc_result(serde_json::from_slice(&buffer)?, id)? {
+        return Ok(result);
     }
-    serde_json::from_str(&data.join("\n")).map_err(BelltowerError::from)
+    Err(BelltowerError::Protocol(format!(
+        "Missing MCP response for request {id}"
+    )))
 }
 
 impl StdioSession {
@@ -688,13 +744,9 @@ impl StdioSession {
 
         loop {
             let frame = read_frame(&mut self.stdout).await?;
-            if frame.get("id").and_then(Value::as_u64) != Some(id) {
-                continue;
+            if let Some(result) = rpc_result(frame, id)? {
+                return Ok(result);
             }
-            if let Some(error) = frame.get("error") {
-                return Err(BelltowerError::Protocol(error.to_string()));
-            }
-            return Ok(frame.get("result").cloned().unwrap_or_else(|| json!({})));
         }
     }
 
@@ -744,9 +796,10 @@ async fn write_frame(writer: &mut ChildStdin, payload: &Value) -> Result<()> {
 
 async fn read_frame(reader: &mut BufReader<ChildStdout>) -> Result<Value> {
     let mut content_length = None;
+    let mut headers = (&mut *reader).take(8192);
     loop {
         let mut line = String::new();
-        let bytes = reader.read_line(&mut line).await?;
+        let bytes = headers.read_line(&mut line).await?;
         if bytes == 0 {
             return Err(BelltowerError::Protocol(
                 "MCP server closed the stdio stream".to_owned(),
@@ -767,6 +820,7 @@ async fn read_frame(reader: &mut BufReader<ChildStdout>) -> Result<Value> {
     let content_length = content_length.ok_or_else(|| {
         BelltowerError::Protocol("MCP frame is missing Content-Length".to_owned())
     })?;
+    check_frame_size(content_length)?;
     let mut body = vec![0; content_length];
     reader.read_exact(&mut body).await?;
     Ok(serde_json::from_slice(&body)?)
@@ -778,15 +832,19 @@ fn qualify_tool_name(server_name: &str, tool_name: &str) -> String {
         normalize_tool_component(server_name),
         normalize_tool_component(tool_name)
     );
-    if base.len() <= 64 {
+    // An underscore in the server component would make the boundary ambiguous.
+    if base.len() <= 64
+        && !server_name.contains('_')
+        && normalize_tool_component(server_name) == server_name
+        && normalize_tool_component(tool_name) == tool_name
+    {
         return base;
     }
-
-    let mut hasher = DefaultHasher::new();
-    base.hash(&mut hasher);
-    let digest = format!("{:016x}", hasher.finish());
-    let prefix_len = 64usize.saturating_sub(digest.len() + 1);
-    format!("{}_{}", &base[..prefix_len], digest)
+    let digest = format!(
+        "{:x}",
+        Sha256::digest(json!([server_name, tool_name]).to_string())
+    );
+    format!("mcp__{}_{}", &base[4..base.len().min(46)], &digest[..16])
 }
 
 fn normalize_tool_component(value: &str) -> String {
@@ -848,7 +906,23 @@ mod tests {
         let qualified = qualify_tool_name("Filesystem Server", "read-file/path");
         assert!(qualified.starts_with("mcp_"));
         assert!(qualified.len() <= 64);
-        assert_eq!(qualified, "mcp_filesystem_server_read_file_path");
+        assert_ne!(
+            qualified,
+            qualify_tool_name("filesystem_server", "read_file_path")
+        );
+        assert_ne!(qualify_tool_name("a_b", "c"), qualify_tool_name("a", "b_c"));
+        assert_ne!(qualify_tool_name("a", "b-c"), qualify_tool_name("a", "b_c"));
+    }
+
+    #[test]
+    fn rejects_oversized_frames_and_unrelated_or_missing_results() {
+        assert!(super::check_frame_size(super::MAX_RPC_BYTES + 1).is_err());
+        assert!(
+            super::rpc_result(json!({"id":2,"result":{}}), 1)
+                .unwrap()
+                .is_none()
+        );
+        assert!(super::rpc_result(json!({"id":1}), 1).is_err());
     }
 
     #[test]
@@ -959,9 +1033,19 @@ mod tests {
                     "error": { "message": format!("unexpected method {other}") }
                 }),
             };
+            use futures_util::{StreamExt, stream};
+            let parts = [
+                "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\r\n\r\n"
+                    .to_owned(),
+                "data: {\"jsonrpc\":\"2.0\",\"id\":999,\"result\":{}}\n\nevent: message\nda"
+                    .to_owned(),
+                format!("ta: {body}\n\n"),
+            ];
+            let stream =
+                stream::iter(parts.map(Ok::<_, std::convert::Infallible>)).chain(stream::pending());
             (
                 [(header::CONTENT_TYPE, "text/event-stream")],
-                format!("event: message\ndata: {body}\n\n"),
+                axum::body::Body::from_stream(stream),
             )
                 .into_response()
         }
@@ -994,6 +1078,7 @@ mod tests {
                     "serverInfo": { "name": "fixture", "version": "0.1.0" },
                     "capabilities": {}
                 }),
+                "tools/list" => json!({"tools":[{"name":"search_docs"}]}),
                 "tools/call" => json!({"structuredContent": {"late": true}}),
                 _ => json!({}),
             };
@@ -1016,12 +1101,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn descriptor_reports_discovered_after_direct_tool_call_without_cached_inventory() {
+    async fn tool_call_requires_the_discovered_descriptor_even_after_reload() {
         let base_url = spawn_http_mcp_server().await;
         let handle = McpServerHandle::new(http_server_config(base_url));
 
+        let tool = handle.discover_tools().await.unwrap().remove(0);
         let outcome = handle
-            .call_tool("search_docs", json!({ "query": "mcp" }))
+            .call_tool(&tool, json!({ "query": "mcp" }))
             .await
             .expect("call tool");
         assert_eq!(
@@ -1032,8 +1118,13 @@ mod tests {
             }
         );
 
-        let descriptor = handle.descriptor().await;
-        assert!(matches!(descriptor.status, McpServerStatus::Discovered));
+        handle.reload().await.unwrap();
+        let error = handle.call_tool(&tool, json!({})).await.unwrap_err();
+        assert!(error.to_string().contains("unloaded"));
+        let mut changed = handle.discover_tools().await.unwrap().remove(0);
+        changed.parameters_schema = json!({"type":"object"});
+        assert!(handle.call_tool(&changed, json!({})).await.is_err());
+        handle.call_tool(&tool, json!({})).await.unwrap();
     }
 
     #[tokio::test]
@@ -1120,8 +1211,13 @@ mod tests {
         let mut handle = McpServerHandle::new(http_server_config(base_url));
         handle.tool_call_timeout = std::time::Duration::from_millis(30);
 
+        let tool = handle.discover_tools().await.unwrap().remove(0);
+        let queued = handle.session.lock().await;
+        let error = handle.call_tool(&tool, json!({})).await.unwrap_err();
+        assert!(error.to_string().contains("waiting"));
+        drop(queued);
         let error = handle
-            .call_tool("search_docs", json!({"query": "hold"}))
+            .call_tool(&tool, json!({"query": "hold"}))
             .await
             .expect_err("stalled call must time out");
         assert!(error.to_string().contains("timed out"));

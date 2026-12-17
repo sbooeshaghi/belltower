@@ -182,9 +182,11 @@ async fn stalled_stdio_discovery_is_bounded_and_recovers() {
         .registered_tools()
         .await
         .expect("register recovered tools");
-    assert_eq!(
-        tools[0].descriptor.qualified_name,
-        "mcp_a_initializing_echo_remote"
+    assert!(
+        tools[0]
+            .descriptor
+            .qualified_name
+            .starts_with("mcp__a_initializing_echo_remote_")
     );
     let outcome = tools[0]
         .executor
@@ -274,9 +276,11 @@ async fn http_registry_discovers_and_executes_tools() {
     let registry = McpRegistry::from_config(&config);
     let tools = registry.registered_tools().await.expect("registered tools");
     assert_eq!(tools.len(), 1);
-    assert_eq!(
-        tools[0].descriptor.qualified_name,
-        "mcp_http_fixture_echo_remote"
+    assert!(
+        tools[0]
+            .descriptor
+            .qualified_name
+            .starts_with("mcp__http_fixture_echo_remote_")
     );
 
     let result = tools[0]

@@ -49,6 +49,19 @@ approval decision is recorded as a separate resolution. This keeps historical
 MCP approvals inspectable even if the external server disappears, reloads with a
 different schema, or changes its tool metadata.
 
+The snapshot’s `registry_schema_hash` is a SHA-256 digest of the configured
+server and discovered descriptor, including the original server and tool
+names, destination, description and input schema. Only the digest enters
+the fingerprint. Changing a destination, credential or descriptor invalidates
+reuse. If the binding changes during approval, the resumed turn records an
+error and the replacement receives no call. Dispatch also checks the live
+descriptor while holding the session lock shared with reload.
+
+Simple names such as `mcp_fixture_echo_remote` stay readable. Names that
+would lose information through normalization, truncation or an ambiguous
+server boundary get a suffix derived from both original names. Duplicate
+names in one inventory degrade that server.
+
 The MCP server receives the tool’s complete argument object. For example,
 a schema may require `call_id` as a record identifier. That value appears
 in the approval preview and travels to the server. Belltower keeps the
@@ -78,6 +91,13 @@ A server that times out appears as degraded and contributes no tools to that
 discovery result. Healthy servers and built-in tools remain available. An
 interrupted stdio exchange closes its transport and terminates the managed
 child process. The next discovery request can reconnect and retry.
+
+Calls have a 120-second deadline including the wait for the server. A
+timeout after dispatch leaves the outcome unknown. Check the remote state
+before retrying. Stdio frames, HTTP JSON responses and individual SSE
+events have an 8 MiB limit. The HTTP reader ignores progress notifications
+and completes when it receives the matching JSON-RPC response, even if
+the server keeps the stream open.
 
 The current operator/query surfaces are:
 
@@ -110,6 +130,5 @@ Those are explicitly separate concerns.
 
 ## Current Priorities
 
-- deeper streamable HTTP/SSE coverage
 - stronger catalogue ranking and MCP-heavy prompt exposure
 - richer approval and timeout visibility on top of the current `/mcp` and inspection surfaces

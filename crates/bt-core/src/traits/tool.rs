@@ -99,6 +99,10 @@ impl ToolContext {
 
 pub trait ToolExecutor: Send + Sync {
     fn spec(&self) -> ToolSpec;
+    /// Stable identity and schema of a dynamically discovered executor.
+    fn registry_schema_hash(&self) -> Option<String> {
+        None
+    }
     fn approval_requirement(&self, arguments: &Value) -> ApprovalRequirement;
     fn execute(&self, arguments: Value, context: ToolContext) -> ToolFuture<'_>;
 }

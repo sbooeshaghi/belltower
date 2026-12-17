@@ -763,6 +763,7 @@ async fn forked_task_recovers_only_recipient_work_after_reopening_and_repacking(
         .pending_queue_event_id
         .expect("the sender has a pending queue head");
     let request = bt_core::ApprovalRequest {
+        registry_schema_hash: None,
         session_id: root,
         call_id: ToolCallId::new("source-approval"),
         tool_name: "spawn_agent".into(),
