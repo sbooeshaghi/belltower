@@ -2,11 +2,11 @@
 import argparse
 from contextlib import contextmanager
 import errno
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
-import select
 import signal
 import socket
 import subprocess
@@ -73,16 +73,27 @@ class Terminal:
         else:
             os.write(self.fd, data)
 
+    def read(self, timeout):
+        if timeout <= 0:
+            raise TimeoutError
+        if os.name == "nt":
+            # PyWinpty 3.0.2 forwards ConPTY output through a socket. Receive
+            # bytes with a deadline, including when a UTF-8 code point is split.
+            stream = self.fd.fileobj
+            stream.settimeout(timeout)
+            return stream.recv(65536)
+        import select
+        if not select.select([self.fd], [], [], timeout)[0]:
+            raise TimeoutError
+        return os.read(self.fd, 65536)
+
     def expect(self, text, timeout=30):
         until = time.monotonic() + timeout
         while text not in self.pending:
-            remaining = until - time.monotonic()
-            if remaining <= 0 or not select.select([self.fd], [], [], remaining)[0]:
-                raise AssertionError(f"Terminal did not show {text!r}: {self.pending[:1800]!r}")
             try:
-                chunk = self.fd.read(65536).encode() if os.name == "nt" else os.read(self.fd, 65536)
-            except EOFError:
-                chunk = b""
+                chunk = self.read(until - time.monotonic())
+            except TimeoutError as exc:
+                raise AssertionError(f"Terminal did not show {text!r}: {self.pending[-1800:]!r}") from exc
             except OSError as exc:
                 if exc.errno != errno.EIO:
                     raise
@@ -98,8 +109,8 @@ class Terminal:
     def close(self):
         if os.name == "nt":
             if self.fd.isalive():
-                subprocess.run(["taskkill", "/F", "/T", "/PID", str(self.fd.pid)], capture_output=True)
-            self.fd.close(force=True)
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(self.fd.pid)], capture_output=True, timeout=10)
+            self.fd.close()
             return
         try:
             os.killpg(self.pid, signal.SIGTERM)
@@ -162,7 +173,7 @@ def private_api(config, port=None):
     return get
 
 
-def check(executable):
+def check(executable, *, published=False):
     import tomllib
 
     # Preserve the user's entry point. On macOS the installed command can be
@@ -227,18 +238,29 @@ def check(executable):
                     # A loopback provider cannot receive an OpenSci account key.
                     term.expect(b"Paste an API key")
                     term.send(b"\r")
-                    term.expect(b"Enter API key for")
+                    before = term.expect(b"Enter API key for")
+                    if published and b"\x1b[?2004h" not in before:
+                        # The public 0.1.28 reader enables masking after printing
+                        # the prompt and treats a pasted newline as submission.
+                        print("::warning::Published CLI lacks bracketed key paste. "
+                              "Testing masked entry only. Escape cannot undo a pasted newline.", flush=True)
+                        until = time.monotonic() + 2
+                        while termios.tcgetattr(term.fd)[3] & termios.ECHO and time.monotonic() < until:
+                            time.sleep(.01)
+                        assert not termios.tcgetattr(term.fd)[3] & termios.ECHO
+                        return False
                     # A password manager can paste as soon as the prompt appears.
                     assert not termios.tcgetattr(term.fd)[3] & termios.ECHO
+                    return True
 
-                open_key_prompt()
-                term.send(b"\x1b[200~cancelled-fixture-key\r\n\x1b[201~")
-                term.send(b"\x1b")
-                assert b"cancelled-fixture-key" not in term.expect(draft)
-                assert not provider.requests
-                term.send(b"\r")
-                term.expect(b"Choose a model provider")
-                open_key_prompt()
+                if open_key_prompt():
+                    term.send(b"\x1b[200~cancelled-fixture-key\r\n\x1b[201~")
+                    term.send(b"\x1b")
+                    assert b"cancelled-fixture-key" not in term.expect(draft)
+                    assert not provider.requests
+                    term.send(b"\r")
+                    term.expect(b"Choose a model provider")
+                    open_key_prompt()
                 term.send(b"fixture-model-key\r")
                 assert b"fixture-model-key" not in term.expect(b"Choose a model")
                 term.send(b"\r")
@@ -376,6 +398,8 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--headless", action="store_const", const=check_headless, dest="check")
     mode.add_argument("--cancel", action="store_const", const=check_cancellation, dest="check")
+    mode.add_argument("--published", action="store_const", const=partial(check, published=True), dest="check",
+                      help="Test the installed public release's key prompt")
     parser.set_defaults(check=check)
     parser.add_argument("executable")
     args = parser.parse_args()
