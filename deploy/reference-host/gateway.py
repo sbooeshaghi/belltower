@@ -484,25 +484,36 @@ async def admin_credentials(request):
 
 
 async def spaces(request):
-    user = identity(request)["subject"]
     store = request.app["store"]
     local = "device_account" in request
-    if not local and not store.can_create(user):
-        raise PermissionError()
-    if request.app.get("desktop") and not local and not available_spaces(request, {"subject": user}):
-        raise PermissionError()
-    with store.connect() as db:
-        n = db.execute("SELECT COUNT(*) FROM workspaces").fetchone()[0]
-    if n >= int(os.environ.get("BT_WORKSPACE_LIMIT", "12")):
-        raise web.HTTPConflict(text="Folder limit reached.")
-    workers = request.app["workers"]
-    if hasattr(workers, "check_containers"):
-        await asyncio.to_thread(workers.check_containers)
+
+    def authorize(expected=None):
+        account = identity(request)
+        if expected is not None and account["subject"] != expected:
+            raise web.HTTPUnauthorized()
+        if not local and not store.can_create(account["subject"]):
+            raise PermissionError()
+        if request.app.get("desktop") and not local and not available_spaces(request, account):
+            raise PermissionError()
+        with store.connect() as db:
+            n = db.execute("SELECT COUNT(*) FROM workspaces").fetchone()[0]
+        if n >= int(os.environ.get("BT_WORKSPACE_LIMIT", "12")):
+            raise web.HTTPConflict(text="Folder limit reached.")
+        return account["subject"]
+
+    user = authorize()
     form = request.content_type == "application/x-www-form-urlencoded"
     if form:
         name = (await request.post())["name"].strip() or "Shared"
     else:
         name = (await request.json())["name"]
+    name = store.workspace_name(name)
+    # Both body transfer and engine setup can outlive the login, grant or last free slot.
+    authorize(user)
+    workers = request.app["workers"]
+    if hasattr(workers, "check_containers"):
+        await asyncio.to_thread(workers.check_containers)
+        authorize(user)
     space = store.create(user, name, local=local)
     workers.prepare(space)
     if form:
@@ -535,15 +546,20 @@ async def remove_space(request):
     return web.json_response({"deleted": True})
 
 
+async def clean_pending_removals(app):
+    for space in app["store"].pending_removals():
+        try:
+            await app["workers"].remove(space)
+            app["store"].finish_removal(space)
+        except (RuntimeError, OSError, asyncio.TimeoutError, web.HTTPServiceUnavailable, web.HTTPConflict):
+            # The Linux host may still be reconnecting to the engine that owns this volume.
+            continue
+
+
 async def resume_removals(app):
     async def clean():
         while True:
-            for space in app["store"].pending_removals():
-                try:
-                    await app["workers"].remove(space)
-                    app["store"].finish_removal(space)
-                except (RuntimeError, OSError, asyncio.TimeoutError):
-                    continue
+            await clean_pending_removals(app)
             await asyncio.sleep(60)
     job = asyncio.create_task(clean())
     try:

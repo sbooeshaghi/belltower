@@ -705,6 +705,75 @@ class HostedTests(HostedCase):
             self.assertIn("controller log", message)
             self.assertNotIn("internal engine socket detail", message)
 
+    async def test_workspace_creation_rechecks_access_after_upload_and_provisioning(self):
+        self.store.login(OWNER, OWNER)
+        space = self.store.create(OWNER, "Research")
+        token = self.store.login("Member", "Member")
+        self.store.redeem(self.store.invite(space, OWNER), "Member")
+        headers = {"Cookie": COOKIE + "=" + token, "Origin": ORIGIN}
+        workers = self.app["workers"]
+        with patch.object(workers, "prepare") as prepare, patch.object(
+            workers, "check_containers", create=True
+        ) as check:
+            invalid = await self.client.post("/api/spaces", json={"name": "  "}, headers=headers)
+            self.assertEqual(invalid.status, 400)
+            check.assert_not_called()
+
+            check.side_effect = lambda: self.store.delete_space(space, OWNER)
+            denied = await self.client.post("/api/spaces", json={"name": "Too late"}, headers=headers)
+            self.assertEqual(denied.status, 404)
+            self.assertFalse(self.store.workspaces("Member"))
+
+            # The owner can create another workspace, but the login must still be valid.
+            owner = self.store.login(OWNER, OWNER)
+            headers["Cookie"] = COOKIE + "=" + owner
+            read_json = web.Request.json
+
+            async def expire_during_upload(request):
+                body = await read_json(request)
+                self.store.logout(owner)
+                return body
+
+            with patch.object(web.Request, "json", expire_during_upload):
+                expired = await self.client.post("/api/spaces", json={"name": "Expired"}, headers=headers)
+            self.assertEqual(expired.status, 401)
+            check.assert_called_once()
+            prepare.assert_not_called()
+            self.assertFalse(self.store.workspaces(OWNER))
+
+    async def test_workspace_limit_rechecked_after_container_setup(self):
+        token = self.store.login(OWNER, OWNER, initial_owner=OWNER)
+        headers = {"Cookie": COOKIE + "=" + token, "Origin": ORIGIN}
+        workers = self.app["workers"]
+        with (
+            patch.dict(os.environ, BT_WORKSPACE_LIMIT="2"),
+            patch.object(workers, "prepare") as prepare,
+            patch.object(workers, "check_containers", create=True,
+                         side_effect=lambda: self.store.create(OWNER, "Last slot")),
+        ):
+            result = await self.client.post("/api/spaces", json={"name": "Extra"}, headers=headers)
+            self.assertEqual(result.status, 409)
+            prepare.assert_not_called()
+            self.assertEqual([row["name"] for row in self.store.workspaces(OWNER)], ["Workspace", "Last slot"])
+
+    async def test_pending_removals_survive_engine_outage_and_mismatch(self):
+        self.store.login(OWNER, OWNER)
+        first, second, third = [self.store.create(OWNER, name) for name in ("One", "Two", "Three")]
+        for space in (first, second, third):
+            self.store.delete_space(space, OWNER)
+
+        failures = {first: web.HTTPServiceUnavailable(), second: web.HTTPConflict()}
+
+        async def remove(space):
+            if space in failures:
+                raise failures.pop(space)
+
+        with patch.object(self.app["workers"], "remove", side_effect=remove):
+            await gateway.clean_pending_removals(self.app)
+            self.assertCountEqual(self.store.pending_removals(), [first, second])
+            await gateway.clean_pending_removals(self.app)
+            self.assertFalse(self.store.pending_removals())
+
     async def test_workspace_cleanup_can_retry_after_its_container_is_removed(self):
         workers = self.app["workers"]
         space, neighbour = str(uuid.uuid4()), str(uuid.uuid4())
