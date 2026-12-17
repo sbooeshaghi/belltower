@@ -36,6 +36,12 @@ jobs:
           if "$cli" service start; then exit 1; fi
           BT_TEST_CONTAINER_WORKSPACE=1 sh deploy/routed-host/run-bundle-check \
             "$BELLTOWER_INSTALL_PREFIX/share/belltower/cli/current" test_service_connection.py
+      - name: Test a real user login and logout with the published bundle
+        if: github.event_name == 'workflow_dispatch' && !inputs.release_tag
+        run: |
+          python3 -m venv "$RUNNER_TEMP/test-env"
+          "$RUNNER_TEMP/test-env/bin/pip" install -r deploy/routed-host/requirements.txt
+          "$RUNNER_TEMP/test-env/bin/python" scripts/systemd_service_acceptance.py "$RUNNER_TEMP/public-install/share/belltower/cli/current"
       - name: Start the installed server without Docker on Oracle Linux 9
         run: |
           docker run --rm --read-only --tmpfs /tmp:exec --user "$(id -u):$(id -g)" \
@@ -51,7 +57,7 @@ jobs:
 
   downloads:
     name: Public download on ${{ matrix.target }}
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && !inputs.release_tag
     timeout-minutes: 12
     strategy:
       fail-fast: false
@@ -86,7 +92,7 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then
             sha256sum -c expected
             mkdir "$name"
-            unzip -q "$archive" -d "$name"
+            python -m zipfile -e "$archive" "$name"
           else
             shasum -a 256 -c expected
             tar -xzf "$archive"

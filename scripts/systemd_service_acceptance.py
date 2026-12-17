@@ -20,17 +20,19 @@ async def check(user, bundle):
     runtime = f"/run/user/{uid}"
     with first_chat_fixture() as (root, config, env, provider, port):
         async with identity(root, env) as authorize:
-            subprocess.run(["sudo", "cp", "-a", bundle, config, root / "router.pem", home], check=True)
+            subprocess.run(["sudo", "cp", "-a", bundle, cli.parent], check=True)
+            subprocess.run(["sudo", "cp", "-a", config, root / "router.pem", home], check=True)
             subprocess.run(["sudo", "chown", "-R", user, home], check=True)
             subprocess.run(["sudo", "loginctl", "enable-linger", user], check=True)
             settings = [
-                f"HOME={home}", f"XDG_RUNTIME_DIR={runtime}", f"BELLTOWER_CONFIG_DIR={home}/config",
+                f"HOME={home}", f"XDG_RUNTIME_DIR={runtime}", f"XDG_CONFIG_HOME={home}/.config",
+                f"BELLTOWER_CONFIG_DIR={home}/config", f"BT_HOST_STATE={home}/host",
                 f"BELLTOWER_ACCOUNT_DIR={home}/account", f"BELLTOWER_ACCOUNT_CA_FILE={home}/router.pem",
                 "BELLTOWER_ACCOUNT_ORIGIN=" + env["BELLTOWER_ACCOUNT_ORIGIN"], "BELLTOWER_AUTH_STORE=file",
             ]
             # Keep both the user manager and the detached fallback on local fixtures.
             fixture = ["OPENAI_API_KEY=fixture-key", f"DOCKER_HOST=unix://{home}/no-engine"]
-            base = ["-Hu", user, "env", *settings, *fixture]
+            base = ["-Hu", user, "env", "-C", str(home), *settings, *fixture]
             detached = [f"XDG_RUNTIME_DIR={home}/no-runtime", "DBUS_SESSION_BUS_ADDRESS=unix:path=/no-test-bus"]
 
             async def execute(*args):
@@ -43,7 +45,7 @@ async def check(user, bundle):
                 assert "Private server: running" in await service("status", mode)
                 before = len(provider.requests)
                 response = await execute(*base, *mode, cli, "run", "--server", f"http://127.0.0.1:{port}",
-                                         "--connection", "openai", "--prompt", "Check the service", "--json")
+                                         "--connection", "openai", "--no-setup", "--prompt", "Check the service", "--json")
                 assert json.loads(response)["assistant_text"] == "Fixture reply", response
                 assert any(r.get("model") == "gpt-5.4" for r in provider.requests[before:])
 
