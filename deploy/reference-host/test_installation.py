@@ -1,12 +1,14 @@
 """Configuration tests and an opt-in test of the documented clone-to-install path."""
 
 from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -88,8 +90,32 @@ class InstallationTests(unittest.TestCase):
         self.addCleanup(fixture.communicate, timeout=30)
         env.update(json.loads(fixture.stdout.readline()))
         del env["BT_ORCID_CLIENT_SECRET_FILE"]
+        # Exercise authenticated verification without contacting a public provider.
+        class Catalog(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path != "/v1/models" or self.headers.get("Authorization") != "Bearer fixture-model":
+                    self.send_error(401)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"data":[{"id":"test-model"}]}')
+
+        catalog = ThreadingHTTPServer(("127.0.0.1", 0), Catalog)
+        self.addCleanup(catalog.server_close)
+        self.addCleanup(catalog.shutdown)
+        threading.Thread(target=catalog.serve_forever, daemon=True).start()
+        settings = self.state / "provider/config.toml"
+        settings.parent.mkdir(mode=0o700, exist_ok=True)
+        settings.write_text(f"""
+[connections.lab]
+provider = "openai-compatible"
+base_url = "http://127.0.0.1:{catalog.server_port}/v1"
+default_model = "test-model"
+auth_sources = ["env:LAB_SETUP_FIXTURE"]
+""")
         for args in [
-            ["provider", "connect", "openrouter", "--api-key-env", "LAB_MODEL_TOKEN"],
+            ["provider", "connect", "lab", "--api-key-env", "LAB_MODEL_TOKEN"],
             ["web", "configure", "exa", "--api-key-env", "LAB_SEARCH_TOKEN"],
         ]:
             subprocess.run([HOST, "cli", *args], check=True, env=env)
