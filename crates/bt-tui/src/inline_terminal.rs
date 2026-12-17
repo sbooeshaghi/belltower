@@ -8,6 +8,10 @@ use crossterm::cursor::MoveTo;
 use crossterm::cursor::MoveToColumn;
 use crossterm::cursor::RestorePosition;
 use crossterm::cursor::SavePosition;
+#[cfg(not(windows))]
+use crossterm::event::{
+    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+};
 use crossterm::queue;
 use crossterm::style::Attribute;
 use crossterm::style::Print;
@@ -27,7 +31,11 @@ const BOTTOM_SURFACE_BACKGROUND: Color = Color::Rgb(28, 28, 28);
 impl TerminalGuard {
     pub(super) fn enter() -> io::Result<Self> {
         enable_raw_mode()?;
+        let guard = Self;
         let mut stdout = io::stdout();
+        // Crossterm reads native console key events on Windows and rejects
+        // the Kitty keyboard protocol there, even in Windows Terminal.
+        #[cfg(not(windows))]
         execute!(
             stdout,
             PushKeyboardEnhancementFlags(
@@ -36,22 +44,16 @@ impl TerminalGuard {
                     | KeyboardEnhancementFlags::REPORT_ALTERNATE_KEYS
             )
         )?;
-        if let Err(error) = execute!(stdout, EnableBracketedPaste) {
-            let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
-            let _ = disable_raw_mode();
-            return Err(error);
-        }
-        Ok(Self)
+        execute!(stdout, EnableBracketedPaste)?;
+        Ok(guard)
     }
 }
 
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
-        let _ = execute!(
-            io::stdout(),
-            DisableBracketedPaste,
-            PopKeyboardEnhancementFlags
-        );
+        let _ = execute!(io::stdout(), DisableBracketedPaste);
+        #[cfg(not(windows))]
+        let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
         let _ = disable_raw_mode();
     }
 }
