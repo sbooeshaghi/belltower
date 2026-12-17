@@ -4827,10 +4827,13 @@ fn operator_surface_approval_prompt_matches_fixture() {
 
     let surface = render_bottom_panel(&app);
     assert_eq!(surface.kind, BottomSurfaceKind::Approval);
-    assert!(surface.lines.len() <= 5);
-
     let actual = lines_to_text(&surface.lines);
     assert_operator_fixture("approval-prompt.txt", &actual);
+    assert!(!actual.contains("› Approve"));
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    let selected = lines_to_text(&render_bottom_panel(&app).lines);
+    assert!(selected.contains("› Approve once"));
+    assert!(!selected.contains("Use ↑/↓"));
 }
 
 #[test]
