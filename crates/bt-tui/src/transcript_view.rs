@@ -33,17 +33,6 @@ pub(super) fn message_print_key(message: &Message) -> String {
     format!("message:{}", message.message_id)
 }
 
-pub(super) fn message_tool_call_id(message: &Message) -> Option<String> {
-    message
-        .tool_call()
-        .map(|call| call.call_id.clone())
-        .or_else(|| {
-            message
-                .tool_result()
-                .map(|result| result.call_id.to_string())
-        })
-}
-
 pub(super) fn merged_rendered_transcript_entries(
     messages: &[Message],
     message_seq_ids: &[Option<i64>],

@@ -856,7 +856,6 @@ impl ChatApp {
         self.bottom_shell.command_menu_scroll_top = 0;
         self.committed_history_entries.clear();
         self.printed_message_ids.clear();
-        self.printed_tool_call_ids.clear();
         self.printed_operator_command_keys.clear();
         self.transient_status = None;
         self.transient_status_until = None;

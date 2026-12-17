@@ -96,7 +96,6 @@ impl ChatApp {
             pending_history_entries: VecDeque::new(),
             committed_history_entries: Vec::new(),
             printed_message_ids: BTreeSet::new(),
-            printed_tool_call_ids: BTreeSet::new(),
             printed_operator_command_keys: BTreeSet::new(),
             last_refresh: Instant::now(),
             last_metadata_refresh: Instant::now() - Duration::from_secs(10),
@@ -261,9 +260,6 @@ impl ChatApp {
         let Some(active) = self.active_turn.cells.pop_front() else {
             return false;
         };
-        for call_id in active.call_ids() {
-            self.printed_tool_call_ids.insert(call_id);
-        }
         self.active_turn.revision = self.active_turn.revision.wrapping_add(1);
         self.queue_history_cell(active.into_shared(), kind, None)
     }
@@ -417,12 +413,6 @@ impl ChatApp {
             return queued;
         }
         let key = crate::transcript_view::message_print_key(message);
-        if let Some(call_id) = crate::transcript_view::message_tool_call_id(message)
-            && self.printed_tool_call_ids.contains(&call_id)
-        {
-            self.printed_message_ids.insert(key);
-            return false;
-        }
         let assistant_source = assistant_markdown_source(message);
         let rendered = if assistant_source.is_none() {
             render_transcript_message_with_options(

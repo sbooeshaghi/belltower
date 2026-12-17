@@ -1774,6 +1774,76 @@ fn canonical_assistant_message_does_not_reprint_already_streamed_text() {
 }
 
 #[test]
+fn reused_tool_ids_print_once_per_completion_live_and_after_reopen() {
+    for tool in ["write", "list"] {
+        let mut app = test_app();
+        let mut seq = 0;
+        let mut emit = |payload| {
+            seq += 1;
+            app.apply_stream_event(event(seq, payload));
+        };
+        let requested = |ordinal| EventPayload::CompletionRequested {
+            llm_call_ordinal: ordinal,
+            provider: "test".into(),
+            model: "test".into(),
+            message_count: ordinal,
+        };
+        for (ordinal, path) in [(1, "first"), (2, "second"), (3, "replayed")] {
+            emit(requested(ordinal));
+            let arguments = json!({"path": path});
+            let output = if tool == "write" {
+                arguments.clone()
+            } else {
+                json!({"entries": []})
+            };
+            let result = tool_result_message(tool, "reused", output);
+            emit(EventPayload::MessageAppended {
+                message: assistant_tool_call_message(tool, "reused", arguments.clone()),
+            });
+            if ordinal != 3 {
+                emit(EventPayload::ToolCallRequested {
+                    call_id: ToolCallId::new("reused"),
+                    tool_name: tool.into(),
+                    arguments,
+                });
+                emit(EventPayload::ToolExecutionFinished {
+                    call_id: ToolCallId::new("reused"),
+                    tool_name: tool.into(),
+                    result: result.tool_result().unwrap().clone(),
+                });
+                // Maintenance must not reset dedup before the canonical result.
+                emit(requested(bt_core::CONTEXT_MAINTENANCE_LLM_CALL_ORDINAL));
+            }
+            emit(EventPayload::MessageAppended { message: result });
+        }
+        emit(requested(4));
+        let live = lines_to_text(&app.take_new_history_lines().unwrap());
+        let mut reopened = test_app();
+        reopened.apply_loaded_transcript(LoadedTranscript {
+            messages: app.messages,
+            message_seq_ids: app.message_seq_ids,
+            ..Default::default()
+        });
+        let snapshot = lines_to_text(&reopened.compose_scrollback_reset_lines());
+        for history in [&live, &snapshot] {
+            for path in ["first", "second", "replayed"] {
+                if tool == "write" {
+                    for prefix in ["Called write ", "write: "] {
+                        assert_eq!(
+                            history.matches(&format!("{prefix}{path}")).count(),
+                            1,
+                            "{history}"
+                        );
+                    }
+                } else {
+                    assert_eq!(history.matches(path).count(), 1, "{history}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn tool_turn_prints_each_provider_reply_once_live_and_after_redraw() {
     let mut app = test_app();
     app.show_reasoning = true;
@@ -5944,7 +6014,12 @@ fn older_page_shows_split_questions_and_calls_reusing_a_live_id() {
     });
     app.show_notice("Switched branch");
     assert!(lines_to_text(&app.compose_scrollback_reset_lines()).contains("/history older"));
-    app.printed_tool_call_ids.insert("reused".into());
+    app.apply_stream_event(event(
+        15,
+        EventPayload::MessageAppended {
+            message: tool_result_message("write", "reused", json!({"path":"later.txt"})),
+        },
+    ));
     app.prepend_history(LoadedTranscript {
         messages: vec![
             assistant_tool_call_message("write", "reused", json!({"path":"first.txt"})),
@@ -5959,7 +6034,8 @@ fn older_page_shows_split_questions_and_calls_reusing_a_live_id() {
     assert_eq!(history.matches("Safe mode").count(), 1, "{history}");
     assert!(history.contains("first.txt"), "{history}");
     assert!(!history.contains("/history older"));
-    assert_eq!(app.last_event_id, Some(14));
+    assert!(history.contains("later.txt"), "{history}");
+    assert_eq!(app.last_event_id, Some(15));
 }
 
 #[test]
