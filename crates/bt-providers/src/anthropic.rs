@@ -422,11 +422,10 @@ fn thinking_to_anthropic(thinking: ThinkingConfig) -> Option<AnthropicThinking> 
     })
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct AnthropicToolUseAccumulator {
-    id: Option<String>,
-    name: Option<String>,
-    source_raw: Option<Value>,
+    id: String,
+    source_raw: Value,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -461,7 +460,7 @@ impl AnthropicStreamState {
                         llm_call_ordinal: None,
                         deltas: vec![delta],
                         usage: None,
-                        raw: source_raw,
+                        raw: Some(source_raw),
                     })
             })
             .collect()
@@ -472,20 +471,31 @@ impl AnthropicStreamState {
         index: usize,
         block: &Value,
         raw_json: &Value,
-    ) -> Option<CompletionDelta> {
-        let accumulator = self.tool_uses.entry(index).or_default();
-        accumulator.source_raw = Some(raw_json.clone());
-        accumulator.id = block.get("id").and_then(Value::as_str).map(str::to_owned);
-        accumulator.name = block.get("name").and_then(Value::as_str).map(str::to_owned);
-        let (Some(call_id), Some(tool_name)) = (&accumulator.id, &accumulator.name) else {
-            return None;
+    ) -> Result<CompletionDelta> {
+        let field = |key: &str| {
+            block[key]
+                .as_str()
+                .filter(|text| !text.trim().is_empty())
+                .ok_or_else(|| {
+                    BelltowerError::Provider(format!(
+                        "tool use at index {index} is missing its {key}"
+                    ))
+                })
         };
-        if call_id.trim().is_empty() || tool_name.trim().is_empty() {
-            return None;
-        }
-        Some(CompletionDelta::OpenToolCall {
-            call_id: call_id.clone(),
-            tool_name: tool_name.clone(),
+        let call_id = field("id")?;
+        let tool_name = field("name")?;
+        let std::collections::btree_map::Entry::Vacant(entry) = self.tool_uses.entry(index) else {
+            return Err(BelltowerError::Provider(format!(
+                "duplicate open tool block at index {index}"
+            )));
+        };
+        entry.insert(AnthropicToolUseAccumulator {
+            id: call_id.to_owned(),
+            source_raw: raw_json.clone(),
+        });
+        Ok(CompletionDelta::OpenToolCall {
+            call_id: call_id.to_owned(),
+            tool_name: tool_name.to_owned(),
             arguments: block.get("input").cloned(),
         })
     }
@@ -493,23 +503,28 @@ impl AnthropicStreamState {
     fn push_tool_input(
         &mut self,
         index: usize,
-        partial_json: &str,
+        delta: &Value,
         raw_json: &Value,
-    ) -> Option<CompletionDelta> {
-        let accumulator = self.tool_uses.entry(index).or_default();
-        accumulator.source_raw = Some(raw_json.clone());
-        let call_id = accumulator.id.clone()?;
-        Some(CompletionDelta::AppendToolCallArguments {
-            call_id,
+    ) -> Result<CompletionDelta> {
+        let accumulator = self.tool_uses.get_mut(&index).ok_or_else(|| {
+            BelltowerError::Provider(format!("tool input without an open call at index {index}"))
+        })?;
+        let partial_json = delta["partial_json"].as_str().ok_or_else(|| {
+            BelltowerError::Provider(format!("missing tool input at index {index}"))
+        })?;
+        accumulator.source_raw = raw_json.clone();
+        Ok(CompletionDelta::AppendToolCallArguments {
+            call_id: accumulator.id.clone(),
             partial_json: partial_json.to_owned(),
         })
     }
 
-    fn finish_tool_use(&mut self, index: usize) -> Option<(CompletionDelta, Option<Value>)> {
+    fn finish_tool_use(&mut self, index: usize) -> Option<(CompletionDelta, Value)> {
         let accumulator = self.tool_uses.remove(&index)?;
-        let id = accumulator.id?;
         Some((
-            CompletionDelta::CloseToolCall { call_id: id },
+            CompletionDelta::CloseToolCall {
+                call_id: accumulator.id,
+            },
             accumulator.source_raw,
         ))
     }
@@ -722,14 +737,7 @@ pub(crate) fn completion_chunks_from_sse_event(
                         });
                     }
                     Some("tool_use") => {
-                        let delta =
-                            state
-                                .start_tool_use(index, block, &raw_json)
-                                .ok_or_else(|| {
-                                    BelltowerError::Provider(format!(
-                                        "tool use at index {index} is missing its ID or name"
-                                    ))
-                                })?;
+                        let delta = state.start_tool_use(index, block, &raw_json)?;
                         chunks.push(CompletionChunk {
                             response_model: None,
                             reported_cost_usd: None,
@@ -791,21 +799,16 @@ pub(crate) fn completion_chunks_from_sse_event(
                         }
                     }
                     Some("input_json_delta") => {
-                        if let Some(partial_json) =
-                            delta.get("partial_json").and_then(Value::as_str)
-                            && let Some(delta) =
-                                state.push_tool_input(index, partial_json, &raw_json)
-                        {
-                            chunks.push(CompletionChunk {
-                                response_model: None,
-                                reported_cost_usd: None,
-                                serving_provider: None,
-                                llm_call_ordinal: None,
-                                deltas: vec![delta],
-                                usage: None,
-                                raw: None,
-                            });
-                        }
+                        let delta = state.push_tool_input(index, delta, &raw_json)?;
+                        chunks.push(CompletionChunk {
+                            response_model: None,
+                            reported_cost_usd: None,
+                            serving_provider: None,
+                            llm_call_ordinal: None,
+                            deltas: vec![delta],
+                            usage: None,
+                            raw: None,
+                        });
                     }
                     _ => {}
                 }

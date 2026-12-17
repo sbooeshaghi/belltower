@@ -290,6 +290,12 @@ fn a_tool_block_without_an_identity_fails_even_after_a_valid_proposal() {
         json!({"index":0,"content_block":{"type":"tool_use","id":"a","name":"read"}}),
     );
     completion_chunks_from_sse_event(&valid, &mut state).unwrap();
+    let orphan = sse(
+        "content_block_delta",
+        json!({"index":1,"delta":{"type":"input_json_delta","partial_json":"{}"}}),
+    );
+    assert!(completion_chunks_from_sse_event(&orphan, &mut state).is_err());
+    assert!(completion_chunks_from_sse_event(&valid, &mut state).is_err());
     let invalid = sse(
         "content_block_start",
         json!({"index":1,"content_block":{"type":"tool_use","name":"read"}}),
