@@ -52,7 +52,31 @@ fn fork_relocates_the_native_task_and_restores_only_selected_checkpoint_files() 
             &["first/sample.bin".into(), "second/sample.bin".into()],
         )
         .unwrap();
-    fs::rename(&files, tmp.path().join("offline-original")).unwrap();
+    fs::remove_dir_all(&files).unwrap();
+    let mut receiver = Recorder::open(&tmp.path().join("receiver.sqlite")).unwrap();
+    let imported = receiver.import(&archive).unwrap();
+    assert_eq!(
+        receiver.import(&archive).unwrap().snapshot_hash,
+        imported.snapshot_hash
+    );
+    let repacked = tmp.path().join("repacked.bttrace");
+    assert_eq!(
+        receiver.pack(root, &repacked).unwrap().snapshot_hash,
+        imported.snapshot_hash
+    );
+    assert_eq!(fs::read(&repacked).unwrap(), fs::read(&archive).unwrap());
+
+    // A host download from the same journal uses its trace-only boundary.
+    let hosted = tmp.path().join("hosted.bttrace");
+    let store = SqliteSessionStore::open(&tmp.path().join("receiver.sqlite")).unwrap();
+    bt_recorder::pack_native_task(root, &hosted, |dir| store.freeze_task_evidence(root, dir))
+        .unwrap();
+    assert_eq!(
+        ingest(&hosted).unwrap().content_scope,
+        ContentScope::SessionLogsOnly
+    );
+
+    let archive = repacked;
     let doc = ingest(&archive).unwrap();
     assert_eq!(
         (doc.version, doc.content_scope),

@@ -3,8 +3,8 @@
 //! while export dispatch and mirrored tracing stay in sibling modules.
 
 use bt_core::{
-    CompletionCharge, CostBreakdown, EventEnvelope, EventPayload, InspectionCallCharge, Message,
-    MessagePart, Result, SessionRecord, TokenUsage, TurnId, oi_attrs,
+    BranchId, CompletionCharge, CostBreakdown, EventEnvelope, EventPayload, InspectionCallCharge,
+    Message, MessagePart, Result, SessionRecord, TokenUsage, TurnId, oi_attrs,
 };
 use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
 use prost::Message as _;
@@ -72,6 +72,7 @@ struct OtlpLlmSpan {
 
 #[derive(Clone, Debug)]
 struct OtlpToolSpan {
+    branch_id: BranchId,
     call_id: String,
     tool_name: String,
     otlp_span_id: String,
@@ -89,6 +90,60 @@ struct OtlpToolSpan {
     is_error: Option<bool>,
     duration_ms: Option<u64>,
     events: Vec<Value>,
+}
+
+impl OtlpToolSpan {
+    fn new(event: &EventEnvelope, call_id: &bt_core::ToolCallId, tool_name: &str) -> Self {
+        Self {
+            branch_id: event.branch_id,
+            call_id: call_id.to_string(),
+            tool_name: tool_name.to_owned(),
+            otlp_span_id: otlp_span_id_from_bytes(&event.span_id.0.as_bytes()[..8]),
+            start: event.occurred_at,
+            end: event.occurred_at,
+            arguments: None,
+            output: None,
+            approval_decision: None,
+            approval_scope: None,
+            approval_source: None,
+            approval_request_fingerprint: None,
+            approval_arguments_hash: None,
+            approval_surface: None,
+            approval_risk_class: None,
+            is_error: None,
+            duration_ms: None,
+            events: Vec::new(),
+        }
+    }
+
+    fn finish(&mut self, result: &bt_core::ToolResultEnvelope) {
+        self.output = Some(result.output.clone());
+        self.is_error = Some(result.is_error);
+        self.duration_ms = result.duration_ms;
+    }
+
+    fn export(
+        &self,
+        session: &SessionRecord,
+        turn: Option<&OtlpTurnSpan>,
+        trace_id: &str,
+    ) -> Value {
+        let mut span = json!({
+            "traceId": trace_id,
+            "spanId": self.otlp_span_id,
+            "name": "tool_execution",
+            "kind": 1,
+            "startTimeUnixNano": unix_nanos(self.start),
+            "endTimeUnixNano": unix_nanos(self.end),
+            "attributes": tool_span_attributes(self, session, turn.map(|turn| turn.turn_id)),
+            "events": self.events,
+            "status": self.is_error.map(|error| otlp_status(!error)).unwrap_or_else(|| json!({"code":0})),
+        });
+        if let Some(turn) = turn {
+            span["parentSpanId"] = json!(turn.otlp_span_id);
+        }
+        span
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -207,23 +262,19 @@ fn build_otlp_export(
             }));
         }
 
-        for tool in &turn.tool_spans {
-            spans.push(json!({
-                "traceId": trace_id,
-                "spanId": tool.otlp_span_id,
-                "parentSpanId": turn.otlp_span_id,
-                "name": "tool_execution",
-                "kind": 1,
-                "startTimeUnixNano": unix_nanos(tool.start),
-                "endTimeUnixNano": unix_nanos(tool.end),
-                "attributes": tool_span_attributes(tool, session, turn.turn_id),
-                "events": tool.events,
-                "status": tool.is_error.map(|error| otlp_status(!error)).unwrap_or_else(|| json!({"code":0})),
-            }));
-        }
+        spans.extend(
+            turn.tool_spans
+                .iter()
+                .map(|tool| tool.export(session, Some(turn), &trace_id)),
+        );
     }
 
     let session_trace_id = otlp_trace_id(session.session_id.0.as_bytes());
+    spans.extend(
+        derive_session_tool_spans(events)
+            .iter()
+            .map(|tool| tool.export(session, None, &session_trace_id)),
+    );
     for mailbox in mailbox_spans {
         spans.push(json!({
             "traceId": session_trace_id,
@@ -469,25 +520,9 @@ fn derive_otlp_turns(events: &[EventEnvelope]) -> BTreeMap<TurnId, OtlpTurnSpan>
                     Some((owner, index)) if owner == turn_id => index,
                     _ => {
                         let index = turn.tool_spans.len();
-                        turn.tool_spans.push(OtlpToolSpan {
-                            call_id: call_id.to_string(),
-                            tool_name: tool_name.clone(),
-                            otlp_span_id: otlp_span_id_from_bytes(&event.span_id.0.as_bytes()[..8]),
-                            start: event.occurred_at,
-                            end: event.occurred_at,
-                            arguments: pending.arguments.cloned(),
-                            output: None,
-                            approval_decision: None,
-                            approval_scope: None,
-                            approval_source: None,
-                            approval_request_fingerprint: None,
-                            approval_arguments_hash: None,
-                            approval_surface: None,
-                            approval_risk_class: None,
-                            is_error: None,
-                            duration_ms: None,
-                            events: Vec::new(),
-                        });
+                        let mut span = OtlpToolSpan::new(event, call_id, tool_name);
+                        span.arguments = pending.arguments.cloned();
+                        turn.tool_spans.push(span);
                         pending.span = Some((turn_id, index));
                         index
                     }
@@ -530,9 +565,7 @@ fn derive_otlp_turns(events: &[EventEnvelope]) -> BTreeMap<TurnId, OtlpTurnSpan>
                     }
                 }
                 if let EventPayload::ToolExecutionFinished { result, .. } = &event.payload {
-                    span.output = Some(result.output.clone());
-                    span.is_error = Some(result.is_error);
-                    span.duration_ms = result.duration_ms;
+                    span.finish(result);
                     pending_tools.remove(&key);
                 }
             }
@@ -578,6 +611,45 @@ fn derive_otlp_turns(events: &[EventEnvelope]) -> BTreeMap<TurnId, OtlpTurnSpan>
             ))
         })
         .collect()
+}
+
+fn derive_session_tool_spans(events: &[EventEnvelope]) -> Vec<OtlpToolSpan> {
+    let mut spans = Vec::new();
+    let mut active = BTreeMap::new();
+    for event in events.iter().filter(|event| event.turn_id.is_none()) {
+        let (call_id, tool_name) = match &event.payload {
+            EventPayload::ToolOperationRecorded {
+                call_id, tool_name, ..
+            }
+            | EventPayload::ToolCallRequested {
+                call_id, tool_name, ..
+            }
+            | EventPayload::ToolExecutionFinished {
+                call_id, tool_name, ..
+            } => (call_id, tool_name),
+            _ => continue,
+        };
+        let key = (event.branch_id, call_id, tool_name);
+        let index = *active.entry(key).or_insert_with(|| {
+            let index = spans.len();
+            spans.push(OtlpToolSpan::new(event, call_id, tool_name));
+            index
+        });
+        let span = &mut spans[index];
+        span.end = event.occurred_at;
+        span.events.push(otlp_event_from_envelope(event));
+        match &event.payload {
+            EventPayload::ToolCallRequested { arguments, .. } => {
+                span.arguments = Some(arguments.clone());
+            }
+            EventPayload::ToolExecutionFinished { result, .. } => {
+                span.finish(result);
+                active.remove(&key);
+            }
+            _ => {}
+        }
+    }
+    spans
 }
 
 fn derive_session_mailbox_spans(
@@ -1059,17 +1131,24 @@ fn llm_span_attributes(
 fn tool_span_attributes(
     tool: &OtlpToolSpan,
     session: &SessionRecord,
-    turn_id: TurnId,
+    turn_id: Option<TurnId>,
 ) -> Vec<Value> {
     let mut attributes = vec![
         string_attr(OI_SPAN_KIND, "TOOL"),
         string_attr("session.id", session.session_id.to_string()),
-        string_attr("turn.id", turn_id.to_string()),
         string_attr("tool.name", &tool.tool_name),
         string_attr(TOOL_ID, &tool.call_id),
         string_attr(TOOL_CALL_ID, &tool.call_id),
         string_attr("belltower.tool.call_id", &tool.call_id),
     ];
+    if let Some(turn_id) = turn_id {
+        attributes.push(string_attr("turn.id", turn_id.to_string()));
+    } else {
+        attributes.push(string_attr(
+            "belltower.branch_id",
+            tool.branch_id.to_string(),
+        ));
+    }
     if let Some(arguments) = &tool.arguments {
         let serialized = serialize_json(arguments);
         attributes.push(string_attr(oi_attrs::TOOL_PARAMETERS, serialized.clone()));
