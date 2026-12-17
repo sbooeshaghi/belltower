@@ -3654,6 +3654,51 @@ fn command_menu_scroll_advances_without_recentering() {
 }
 
 #[test]
+fn composer_moves_deletes_and_wraps_whole_graphemes() {
+    let mut app = test_app();
+    let accent = "e\u{301}";
+    let scientist = "👩🏽‍🔬";
+    let draft = format!("{accent}{scientist}x");
+    app.handle_paste(&draft);
+    let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+    app.handle_key(key(KeyCode::Left));
+    assert_eq!(app.composer.cursor, draft.len() - 1);
+    app.handle_key(key(KeyCode::Left));
+    assert_eq!(app.composer.cursor, accent.len());
+    app.handle_key(key(KeyCode::Left));
+    assert_eq!(app.composer.cursor, 0);
+    app.handle_key(key(KeyCode::Right));
+    assert_eq!(app.composer.cursor, accent.len());
+    app.handle_key(key(KeyCode::Delete));
+    assert_eq!(app.composer.input, format!("{accent}x"));
+    app.handle_key(key(KeyCode::Backspace));
+    assert_eq!(app.composer.input, "x");
+    assert_eq!(crate::display_width(&draft), 4);
+    assert_eq!(
+        crate::text_utils::wrap_composer_input(&draft, 2),
+        [accent, scientist, "x"]
+    );
+}
+
+#[test]
+fn vertical_motion_and_joiner_insertion_never_leave_a_partial_emoji() {
+    let mut app = test_app();
+    app.handle_paste("a\ne\u{301}👩🔬");
+    app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+    app.handle_paste("\u{200d}");
+    assert_eq!(app.composer.cursor, app.composer.input.len());
+    app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+    assert_eq!(app.composer.cursor, 1);
+    app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    assert_eq!(app.composer.cursor, "a\ne\u{301}".len());
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+    assert_eq!(app.composer.input, "a\ne\u{301}");
+}
+
+#[test]
 fn alt_left_and_right_move_by_word() {
     let mut app = test_app();
     app.handle_paste("alpha beta gamma");

@@ -123,6 +123,7 @@ The current operator direction is intentionally compact and shell-first, and sho
 
 - The composer is fixed at the bottom of the terminal.
 - It is two visible rows by default and grows vertically only when the typed draft or pasted content actually wraps past that compact baseline.
+- Arrow keys, Backspace and Delete keep combining marks and joined emoji together.
 - It supports shell-style editing:
   - `Shift+Enter` and `Ctrl-J` for newline insertion
   - `Option+Left` and `Option+Right` for word movement
