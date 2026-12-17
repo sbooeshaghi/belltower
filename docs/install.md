@@ -262,7 +262,7 @@ This path still auto-starts `bt-server`, creates a normal Belltower
 session, sends the prompt through `bt-client`, and records the same
 runtime/session telemetry as the TUI. Use `--json` when a caller needs
 the session id, branch id, selected connection/model, and assistant
-text as structured output. After argument parsing, `run --json` skips interactive setup and prints one JSON error on stderr for failures, including startup errors. Check `error.code` for `login_required` or `account_unavailable`. Check the session before resubmitting an interrupted task.
+text as structured output. After argument parsing, `run --json` skips interactive setup and prints one JSON error on stderr for failures, including startup errors. Check `error.code` for `login_required` or `account_unavailable`. An interrupted turn exits with failure and reports `turn_cancelled` for cancellation or `budget_exhausted` when the session budget stops the turn. Check the session before resubmitting an interrupted task.
 
 For a direct OpenAI or OpenRouter connection, add `--reasoning-effort medium`
 to request that effort for the full session. Each subsequent call after a tool

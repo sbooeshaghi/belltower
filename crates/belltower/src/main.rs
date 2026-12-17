@@ -1253,16 +1253,21 @@ async fn run_headless_turn(
     }
 
     if turn_cancelled {
-        report_error(
-            bt_protocol::ErrorEnvelope::new(
-                bt_core::ErrorClass::Runtime,
-                "turn_cancelled",
+        let session = create_response.session.session_id;
+        let (code, message) = match last_turn.and_then(|turn| turn.finish_reason.as_deref()) {
+            Some("BudgetExhausted") => (
+                "budget_exhausted",
                 format!(
-                    "Turn cancelled in session {}.",
-                    create_response.session.session_id
+                    "Session {session} budget exhausted. Adjust the session budget before resuming work."
                 ),
-                false,
             ),
+            _ => (
+                "turn_cancelled",
+                format!("Turn cancelled in session {session}."),
+            ),
+        };
+        report_error(
+            bt_protocol::ErrorEnvelope::new(bt_core::ErrorClass::Runtime, code, message, false),
             args.json,
         );
         return Ok(ExitCode::FAILURE);
