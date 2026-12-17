@@ -48,3 +48,60 @@ jobs:
               cd "$BELLTOWER_INSTALL_PREFIX/share/belltower/cli/current"
               sha256sum --check .payload.sha256
               exec sh /source/deploy/routed-host/check-oracle-runtime'
+
+  downloads:
+    name: Public download on ${{ matrix.target }}
+    if: github.event_name == 'workflow_dispatch'
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, target: x86_64-unknown-linux-musl}
+          - {os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl}
+          - {os: windows-latest, target: x86_64-pc-windows-msvc}
+          - {os: macos-15, target: aarch64-apple-darwin, mac: Apple-silicon}
+          - {os: macos-15-intel, target: x86_64-apple-darwin, mac: Intel}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Verify public checksums and run the extracted programs
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TARGET: ${{ matrix.target }}
+          MAC: ${{ matrix.mac }}
+        run: |
+          set -euo pipefail
+          tag=$(gh release view --json tagName --jq .tagName)
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          name="belltower-$tag-$TARGET"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            archive="$name.zip"
+          else
+            archive="$name.tar.gz"
+          fi
+          gh release download "$tag" --pattern SHA256SUMS --pattern "$archive"
+          awk -v f="./$archive" '$2 == f {print; found++} END {if (found != 1) exit 1}' SHA256SUMS > expected
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            sha256sum -c expected
+            mkdir "$name"
+            unzip -q "$archive" -d "$name"
+          else
+            shasum -a 256 -c expected
+            tar -xzf "$archive"
+          fi
+          "./$name/belltower" --version | tr -d '\r' | grep -Fx "belltower ${tag#v}"
+          "./$name/bt-record" --version | tr -d '\r' | grep -Fx "bt-record ${tag#v}"
+          "./$name/bt-server" --help >/dev/null
+          "./$name/bt-tui" --help >/dev/null
+          if [[ -n "$MAC" ]]; then
+            app="Belltower-$MAC-notarized.zip"
+            gh release download "$tag" --pattern "$app" --pattern "$app.sha256"
+            shasum -a 256 -c "$app.sha256"
+            ditto -x -k "$app" .
+            xattr -w com.apple.quarantine "0083;$(printf '%x' "$(date +%s)");BelltowerCheck;$(uuidgen)" Belltower.app
+            codesign --verify --deep --strict Belltower.app
+            spctl --assess --type execute --verbose=4 Belltower.app
+            Belltower.app/Contents/Helpers/belltower --version | grep -Fx "belltower ${tag#v}"
+          fi
