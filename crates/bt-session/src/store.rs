@@ -274,6 +274,23 @@ impl SqliteSessionStore {
         }))
     }
 
+    pub(crate) fn read_export_snapshot<T>(
+        &self,
+        session_id: SessionId,
+        read: impl FnOnce() -> Result<T>,
+    ) -> Result<(SessionRecord, T)> {
+        let tx = self
+            .connection
+            .unchecked_transaction()
+            .map_err(storage_error)?;
+        let session = self
+            .load_session(session_id)?
+            .ok_or_else(|| BelltowerError::NotFound("session not found".to_owned()))?;
+        let view = read()?;
+        tx.commit().map_err(storage_error)?;
+        Ok((session, view))
+    }
+
     pub fn freeze_task_evidence(&self, root: SessionId, directory: &Path) -> Result<()> {
         self.freeze_task_evidence_with_artifacts(root, directory, &Default::default())
     }

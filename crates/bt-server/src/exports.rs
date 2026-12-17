@@ -79,53 +79,51 @@ pub(super) async fn session_export(
     State(state): State<AppState>,
     Path((session_id, format)): Path<(SessionId, String)>,
 ) -> Result<Response, ApiError> {
-    require_session(&state, session_id)?;
-    let format = match ExportFormat::parse(&format) {
-        Ok(format) => format,
-        Err(error) => {
-            return Ok(error_response(
-                StatusCode::BAD_REQUEST,
-                ErrorEnvelope::new(
-                    ErrorClass::Protocol,
-                    "unsupported_export_format",
-                    error.to_string(),
-                    false,
-                ),
-            ));
-        }
-    };
-    let (content_type, content) = match format.clone() {
-        ExportFormat::LegacyBundle => {
-            let bundle = state.runtime.export_legacy_bundle(session_id)?;
-            (
-                format.content_type().to_owned(),
+    tokio::task::spawn_blocking(move || -> Result<Response, ApiError> {
+        require_session(&state, session_id)?;
+        let format = match ExportFormat::parse(&format) {
+            Ok(format) => format,
+            Err(error) => {
+                return Ok(error_response(
+                    StatusCode::BAD_REQUEST,
+                    ErrorEnvelope::new(
+                        ErrorClass::Protocol,
+                        "unsupported_export_format",
+                        error.to_string(),
+                        false,
+                    ),
+                ));
+            }
+        };
+        let content = match &format {
+            ExportFormat::LegacyBundle => {
+                let bundle = state.runtime.export_legacy_bundle(session_id)?;
                 serde_json::to_string_pretty(&bundle)
-                    .map_err(|error| bt_core::BelltowerError::Storage(error.to_string()))?,
-            )
-        }
-        ExportFormat::Otlp => {
-            let content = tokio::task::spawn_blocking(move || {
+                    .map_err(|error| bt_core::BelltowerError::Storage(error.to_string()))?
+            }
+            ExportFormat::Otlp => {
                 let snapshot = state.runtime.session_telemetry(session_id)?;
-                export_otlp_json(&snapshot.session, &snapshot.events, Some(&snapshot.charges))
-            })
-            .await
-            .map_err(|error| bt_core::BelltowerError::Runtime(error.to_string()))??;
-            (format.content_type().to_owned(), content)
-        }
-        other => {
-            let bundle = state.runtime.export_legacy_bundle(session_id)?;
-            let rendered =
-                render_session_export(&bundle.session, &bundle.messages, &bundle.events, other)?;
-            (rendered.content_type, rendered.content)
-        }
-    };
-    Ok(Json(SessionExportResponse {
-        session_id,
-        format,
-        content_type,
-        content,
+                export_otlp_json(&snapshot.session, &snapshot.events, Some(&snapshot.charges))?
+            }
+            ExportFormat::Jsonl => {
+                let (session, events) = state.runtime.export_event_snapshot(session_id)?;
+                render_session_export(&session, &[], &events, ExportFormat::Jsonl)?.content
+            }
+            ExportFormat::Html | ExportFormat::ShareGpt => {
+                let (session, messages) = state.runtime.export_transcript_snapshot(session_id)?;
+                render_session_export(&session, &messages, &[], format.clone())?.content
+            }
+        };
+        Ok(Json(SessionExportResponse {
+            session_id,
+            content_type: format.content_type().to_owned(),
+            format,
+            content,
+        })
+        .into_response())
     })
-    .into_response())
+    .await
+    .map_err(|error| bt_core::BelltowerError::Runtime(error.to_string()))?
 }
 
 pub(super) async fn push_otlp_export(

@@ -5683,6 +5683,92 @@ fn export_legacy_bundle_contains_session_branches_messages_events_and_raw_chunks
 }
 
 #[test]
+fn lightweight_exports_read_only_their_projection_in_a_stable_snapshot() {
+    let file = NamedTempFile::new().unwrap();
+    let mut writer = SqliteSessionStore::open(file.path()).unwrap();
+    let (session, branch) = sample_session();
+    let id = session.session_id;
+    writer.create_session(&session, &branch).unwrap();
+    let message = |branch_id, text| {
+        EventEnvelope::new(
+            id,
+            branch_id,
+            SpanKind::Agent,
+            EventPayload::MessageAppended {
+                message: Message::text(Role::User, text),
+            },
+        )
+    };
+    writer
+        .append_event(&message(branch.branch_id, "default"))
+        .unwrap();
+    let sibling = BranchRecord {
+        branch_id: bt_core::BranchId::new(),
+        is_default: false,
+        ..branch.clone()
+    };
+    writer.create_branch(&sibling).unwrap();
+    writer
+        .append_event(&message(sibling.branch_id, "sibling"))
+        .unwrap();
+    writer
+        .append_raw_chunk(
+            id,
+            branch.branch_id,
+            None,
+            None,
+            None,
+            "fixture",
+            "completion",
+            b"evidence",
+        )
+        .unwrap();
+
+    let reader = writer.independent_reader().unwrap().unwrap();
+    let bundle = reader.export_legacy_bundle(id).unwrap();
+    assert_eq!(bundle.messages.len(), 1);
+    assert_eq!(bundle.events.len(), 2);
+    assert_eq!(bundle.raw_chunks.len(), 1);
+    let (record, snapshot) = reader
+        .read_export_snapshot(id, || {
+            writer.append_event(&message(branch.branch_id, "newly committed"))?;
+            reader.load_all_events(id)
+        })
+        .unwrap();
+    assert_eq!(record, bundle.session);
+    assert_eq!(snapshot, bundle.events);
+    let (record, events) = reader.export_event_snapshot(id).unwrap();
+    let (_, transcript) = reader.export_transcript_snapshot(id).unwrap();
+    let current = writer.export_legacy_bundle(id).unwrap();
+    assert_eq!(
+        (record, events),
+        (current.session.clone(), current.events.clone())
+    );
+    assert_eq!(transcript, current.messages);
+    assert_eq!(current.events.len(), 3);
+    assert_eq!(current.messages.len(), 2);
+
+    // Poison the raw payload projection. Export readers must still produce
+    // their same views even though the full bundle cannot read this chunk.
+    writer
+        .connection
+        .execute(
+            "UPDATE raw_chunks SET received_at = 'invalid timestamp' WHERE session_id = ?1",
+            [id.to_string()],
+        )
+        .unwrap();
+    assert!(reader.export_legacy_bundle(id).is_err());
+    assert_eq!(
+        reader.export_event_snapshot(id).unwrap(),
+        (current.session.clone(), current.events)
+    );
+    assert_eq!(
+        reader.export_transcript_snapshot(id).unwrap(),
+        (current.session, transcript)
+    );
+}
+
+#[test]
 fn portable_bundle_round_trips_completion_chunk_with_null_raw_chunk_index() {
     // serde serializes raw_chunk_index: None as an explicit JSON null; the
     // exporter must treat that as "no raw chunk linkage", not a malformed
