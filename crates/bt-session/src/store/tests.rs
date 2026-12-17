@@ -3186,7 +3186,7 @@ fn tool_and_approval_projections_isolate_equal_call_ids_by_session() {
 }
 
 #[test]
-fn reused_call_id_projects_only_the_latest_request_instance() {
+fn reused_call_id_preserves_both_request_instances() {
     let mut store = SqliteSessionStore::open_in_memory().expect("store");
     let (session, branch) = sample_session();
     store
@@ -3250,6 +3250,16 @@ fn reused_call_id_projects_only_the_latest_request_instance() {
             .expect("append lifecycle event");
     }
 
+    let runs = store.load_tool_runs(session.session_id).unwrap();
+    assert_eq!(runs.len(), 2);
+    assert_eq!(runs[0].status, "completed");
+    assert_eq!(
+        runs[0].result.as_ref().unwrap()["output"]["stdout"],
+        "first"
+    );
+    let approvals = store.load_approvals(session.session_id).unwrap();
+    assert_eq!(approvals.len(), 2);
+    assert_eq!(approvals[0].status, "approved");
     let tool_run = store
         .load_tool_runs(session.session_id)
         .expect("load tool runs")
@@ -3327,7 +3337,7 @@ fn stale_resume_cannot_claim_a_newer_request_with_the_same_call_id() {
     let approvals = store
         .load_approvals(session.session_id)
         .expect("load approvals");
-    let latest = approvals.first().expect("latest approval");
+    let latest = approvals.last().expect("latest approval");
     assert_eq!(latest.turn_id, Some(request_turns[1]));
     assert_eq!(latest.requested_seq_id, Some(request_sequences[1]));
     let event_count = store
@@ -3402,6 +3412,148 @@ fn stale_resume_cannot_claim_a_newer_request_with_the_same_call_id() {
 }
 
 #[test]
+fn published_tool_indexes_rebuild_without_changing_event_bytes() {
+    let file = NamedTempFile::new().unwrap();
+    let (session, branch) = sample_session();
+    let mut store = SqliteSessionStore::open(file.path()).unwrap();
+    let sid = session.session_id;
+    store.create_session(&session, &branch).unwrap();
+    let request = EventEnvelope::new(
+        sid,
+        branch.branch_id,
+        SpanKind::Tool,
+        EventPayload::ToolCallRequested {
+            call_id: ToolCallId::new("question"),
+            tool_name: "ask".into(),
+            arguments: serde_json::json!({"question":"Proceed?"}),
+        },
+    );
+    store.append_event(&request).unwrap();
+    let before = store.load_all_events(sid).unwrap();
+    store
+        .connection
+        .execute_batch(
+            "DROP TABLE tool_run_projection; DROP TABLE approval_projection;
+CREATE TABLE IF NOT EXISTS approval_projection (
+    session_id      TEXT NOT NULL,
+    call_id         TEXT NOT NULL,
+    tool_name       TEXT NOT NULL,
+    status          TEXT NOT NULL,
+    branch_id       TEXT,
+    turn_id         TEXT,
+    requested_seq_id INTEGER,
+    request_fingerprint TEXT,
+    request_snapshot_json TEXT,
+    decision_json   TEXT,
+    resolution_json TEXT,
+    updated_at      TEXT NOT NULL,
+    PRIMARY KEY (session_id, call_id)
+);
+
+CREATE TABLE IF NOT EXISTS tool_run_projection (
+    session_id      TEXT NOT NULL,
+    call_id         TEXT NOT NULL,
+    tool_name       TEXT NOT NULL,
+    status          TEXT NOT NULL,
+    branch_id       TEXT,
+    turn_id         TEXT,
+    requested_seq_id INTEGER,
+    arguments_json  TEXT,
+    result_json     TEXT,
+    updated_at      TEXT NOT NULL,
+    PRIMARY KEY (session_id, call_id)
+);
+
+",
+        )
+        .unwrap();
+    drop(store);
+    for _ in 0..2 {
+        let store = SqliteSessionStore::open(file.path()).unwrap();
+        assert_eq!(store.load_all_events(sid).unwrap(), before);
+        assert_eq!(store.pending_input_count(sid).unwrap(), 1);
+        assert_eq!(
+            store.load_tool_runs(sid).unwrap()[0].request_event_id,
+            request.event_id
+        );
+    }
+}
+
+#[test]
+fn tool_links_cannot_cross_branches_or_bind_to_a_skipped_sibling() {
+    let mut store = SqliteSessionStore::open_in_memory().unwrap();
+    let (session, branch) = sample_session();
+    let sid = session.session_id;
+    store.create_session(&session, &branch).unwrap();
+    let other = BranchRecord {
+        branch_id: bt_core::BranchId::new(),
+        is_default: false,
+        ..branch.clone()
+    };
+    store.create_branch(&other).unwrap();
+    let id = ToolCallId::new("reused");
+    let request = |branch| {
+        EventEnvelope::new(
+            sid,
+            branch,
+            SpanKind::Tool,
+            EventPayload::ToolCallRequested {
+                call_id: id.clone(),
+                tool_name: "list".into(),
+                arguments: serde_json::json!({}),
+            },
+        )
+    };
+    let first = request(branch.branch_id);
+    let second = request(other.branch_id);
+    store
+        .append_events(&[first.clone(), second.clone()])
+        .unwrap();
+    let result = EventEnvelope::new(
+        sid,
+        branch.branch_id,
+        SpanKind::Tool,
+        EventPayload::ToolExecutionFinished {
+            call_id: id.clone(),
+            tool_name: "list".into(),
+            result: ToolResultEnvelope {
+                images: vec![],
+                call_id: id,
+                tool_name: "list".into(),
+                is_error: false,
+                output: serde_json::json!({"error":{"code":"tool_not_started"}}),
+                duration_ms: None,
+            },
+        },
+    );
+    let mismatched = result.clone().with_attribute(
+        bt_core::TOOL_REQUEST_EVENT_ATTRIBUTE,
+        serde_json::json!(second.event_id),
+    );
+    assert!(store.commit_live_events(vec![mismatched], None).is_err());
+    let mut skipped = result
+        .clone()
+        .with_attribute(bt_core::TOOL_NOT_STARTED_ATTRIBUTE, true.into());
+    skipped.event_id = bt_core::EventId::new();
+    let committed = store
+        .commit_live_events(vec![skipped, result], None)
+        .unwrap();
+    assert!(
+        !committed.events[0]
+            .0
+            .attributes
+            .contains_key(bt_core::TOOL_REQUEST_EVENT_ATTRIBUTE)
+    );
+    assert_eq!(
+        committed.events[1].0.attributes[bt_core::TOOL_REQUEST_EVENT_ATTRIBUTE],
+        serde_json::json!(first.event_id)
+    );
+    let pending = store.load_controller_tool_runs(sid).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].request_event_id, second.event_id);
+}
+
+#[test]
 fn published_journal_reopens_with_pending_work_and_settings_intact() {
     let file = NamedTempFile::new().unwrap();
     let (mut session, branch) = sample_session();
@@ -3413,7 +3565,7 @@ fn published_journal_reopens_with_pending_work_and_settings_intact() {
         .append_event(&turn_started_event(&session, &branch, TurnId::new()))
         .unwrap();
     let events = store.load_all_events(sid).unwrap();
-    // v0.1.28 has the same tables and views, without these two indexes.
+    // Simulate a journal missing the related-message indexes.
     store
         .connection
         .execute_batch(
@@ -3504,7 +3656,7 @@ fn obsolete_tool_projection_is_rejected_before_the_journal_is_changed() {
 }
 
 #[test]
-fn unfinished_resumed_turn_recovery_scans_turn_boundaries_only() {
+fn unfinished_turn_recovery_reads_only_active_user_and_resumed_starts() {
     let mut store = SqliteSessionStore::open_in_memory().expect("store");
     let (user_session, user_branch) = sample_session();
     let (finished_session, finished_branch) = sample_session();
@@ -3583,91 +3735,25 @@ fn unfinished_resumed_turn_recovery_scans_turn_boundaries_only() {
         )
         .expect("append finished resumed turn");
 
-    let unfinished = store
-        .load_unfinished_resumed_turns()
-        .expect("unfinished resumed turns");
-    assert_eq!(unfinished.len(), 1);
-    assert_eq!(unfinished[0].session_id, unfinished_session.session_id);
-    assert_eq!(unfinished[0].branch_id, unfinished_branch.branch_id);
-    assert_eq!(unfinished[0].turn_id, unfinished_resume_id);
-    assert_eq!(unfinished[0].provider, "test-provider");
-    assert_eq!(unfinished[0].model, "test-model");
-}
-
-#[test]
-fn unfinished_turn_recovery_includes_user_message_turns() {
-    let mut store = SqliteSessionStore::open_in_memory().expect("store");
-    let (user_session, user_branch) = sample_session();
-    let (finished_session, finished_branch) = sample_session();
-    for (session, branch) in [
-        (&user_session, &user_branch),
-        (&finished_session, &finished_branch),
-    ] {
-        store
-            .create_session(session, branch)
-            .expect("create session");
-    }
-
-    let user_turn_id = TurnId::new();
-    let finished_resume_id = TurnId::new();
-    for (session, branch, turn_id, source) in [
-        (
-            &user_session,
-            &user_branch,
-            user_turn_id,
-            TurnStartSource::UserMessage,
-        ),
-        (
-            &finished_session,
-            &finished_branch,
-            finished_resume_id,
-            TurnStartSource::ApprovalResume,
-        ),
-    ] {
-        store
-            .append_event(
-                &EventEnvelope::new(
-                    session.session_id,
-                    branch.branch_id,
-                    SpanKind::Agent,
-                    EventPayload::TurnStarted {
-                        turn_id,
-                        provider: "test-provider".to_owned(),
-                        model: "test-model".to_owned(),
-                        message_count: 1,
-                        settings_revision_id: default_settings_revision_id(),
-                        source,
-                        resumed_from_call_id: None,
-                    },
-                )
-                .with_turn_id(turn_id),
-            )
-            .expect("append turn start");
-    }
-
+    // Poison an unrelated finished turn: a full-history scan would fail here.
     store
-        .append_event(
-            &EventEnvelope::new(
-                finished_session.session_id,
-                finished_branch.branch_id,
-                SpanKind::Agent,
-                EventPayload::TurnFinished {
-                    turn_id: finished_resume_id,
-                    provider: "test-provider".to_owned(),
-                    model: "test-model".to_owned(),
-                    status: "completed".to_owned(),
-                    finish_reason: Some("done".to_owned()),
-                    latency_ms: 1,
-                },
-            )
-            .with_turn_id(finished_resume_id),
+        .connection
+        .execute(
+            "UPDATE events SET event_json='{}' WHERE session_id=?1",
+            [finished_session.session_id.to_string()],
         )
-        .expect("append finished resumed turn");
-
-    let unfinished = store.load_unfinished_turns().expect("unfinished turns");
-    assert_eq!(unfinished.len(), 1);
+        .unwrap();
+    let unfinished = store.load_unfinished_turns().unwrap();
+    assert_eq!(unfinished.len(), 2);
     assert_eq!(unfinished[0].turn_id, user_turn_id);
     assert_eq!(unfinished[0].source, TurnStartSource::UserMessage);
+    let resumed = &unfinished[1];
+    assert_eq!(resumed.source, TurnStartSource::InputResume);
+    assert_eq!(resumed.session_id, unfinished_session.session_id);
+    assert_eq!(resumed.branch_id, unfinished_branch.branch_id);
+    assert_eq!(resumed.turn_id, unfinished_resume_id);
+    assert_eq!(resumed.provider, "test-provider");
+    assert_eq!(resumed.model, "test-model");
 }
 
 #[test]

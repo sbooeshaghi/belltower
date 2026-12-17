@@ -64,6 +64,7 @@ impl JournalCommit {
             }
             _ => {}
         }
+        super::tools::link_request(tx, &mut event)?;
         let seq = SqliteSessionStore::append_event_in_tx(tx, &event)?;
         self.events.push((event, seq));
         self.seq_ids.push(seq);

@@ -72,6 +72,7 @@ struct OtlpLlmSpan {
 
 #[derive(Clone, Debug)]
 struct OtlpToolSpan {
+    request_id: Option<bt_core::EventId>,
     branch_id: BranchId,
     call_id: String,
     tool_name: String,
@@ -95,6 +96,14 @@ struct OtlpToolSpan {
 impl OtlpToolSpan {
     fn new(event: &EventEnvelope, call_id: &bt_core::ToolCallId, tool_name: &str) -> Self {
         Self {
+            request_id: if matches!(event.payload, EventPayload::ToolCallRequested { .. }) {
+                Some(event.event_id)
+            } else {
+                event
+                    .attributes
+                    .get(bt_core::TOOL_REQUEST_EVENT_ATTRIBUTE)
+                    .and_then(|v| serde_json::from_value(v.clone()).ok())
+            },
             branch_id: event.branch_id,
             call_id: call_id.to_string(),
             tool_name: tool_name.to_owned(),
@@ -160,6 +169,7 @@ struct OtlpSessionMailboxSpan {
 /// supplies its arguments and approval evidence to that turn's span.
 #[derive(Default)]
 struct PendingTool<'a> {
+    request: Option<bt_core::EventId>,
     span: Option<(TurnId, usize)>,
     arguments: Option<&'a Value>,
     approval: Option<&'a bt_core::ApprovalRequestSnapshot>,
@@ -502,13 +512,19 @@ fn derive_otlp_turns(events: &[EventEnvelope]) -> BTreeMap<TurnId, OtlpTurnSpan>
             } => {
                 let key = (event.branch_id, call_id, tool_name);
                 let pending = pending_tools.entry(key).or_default();
-                if pending.span.is_some_and(|(owner, _)| owner != turn_id)
-                    && turn.resumed_from_call_id.as_deref() != Some(call_id.0.as_str())
+                let linked = event
+                    .attributes
+                    .get(bt_core::TOOL_REQUEST_EVENT_ATTRIBUTE)
+                    .and_then(|v| serde_json::from_value::<bt_core::EventId>(v.clone()).ok());
+                if linked.is_some_and(|id| Some(id) != pending.request)
+                    || (pending.span.is_some_and(|(owner, _)| owner != turn_id)
+                        && turn.resumed_from_call_id.as_deref() != Some(call_id.0.as_str()))
                 {
                     *pending = PendingTool::default();
                 }
                 if let EventPayload::ToolCallRequested { arguments, .. } = &event.payload {
                     *pending = PendingTool {
+                        request: Some(event.event_id),
                         arguments: Some(arguments),
                         ..Default::default()
                     };
@@ -1141,6 +1157,12 @@ fn tool_span_attributes(
         string_attr(TOOL_CALL_ID, &tool.call_id),
         string_attr("belltower.tool.call_id", &tool.call_id),
     ];
+    if let Some(id) = tool.request_id {
+        attributes.push(string_attr(
+            bt_core::TOOL_REQUEST_EVENT_ATTRIBUTE,
+            id.to_string(),
+        ));
+    }
     if let Some(turn_id) = turn_id {
         attributes.push(string_attr("turn.id", turn_id.to_string()));
     } else {

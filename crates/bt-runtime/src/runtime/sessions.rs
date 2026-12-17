@@ -1027,13 +1027,17 @@ fn prepare_terminal_events(
                         "message": "The turn stopped before this tool ran."
                     }}),
                 };
-                super::control_plane::tool_terminal_events(
+                let mut terminal = super::control_plane::tool_terminal_events(
                     session_id,
                     branch,
                     turn,
                     result.clone(),
                     tool_result_message(result),
-                )
+                );
+                terminal[0]
+                    .attributes
+                    .insert(bt_core::TOOL_NOT_STARTED_ATTRIBUTE.into(), true.into());
+                terminal
             });
         let before_finish = events.len() - 1;
         events.splice(before_finish..before_finish, skipped);

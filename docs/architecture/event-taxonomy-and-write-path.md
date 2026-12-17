@@ -443,3 +443,9 @@ Everything else is a projection or a consumer.
 
 Native HTTP transport and failed-call semantics are specified in the
 [telemetry fidelity contract](../subsystems/telemetry-and-exports.md#evidence-fidelity-2026-10-20).
+
+### Tool invocation identity and recovery
+
+One invocation begins at a committed `ToolCallRequested`. Its event UUID is the durable identity. A provider's call ID belongs to its conversation protocol and may recur. The writer binds approvals, continuation starts and outcomes to the request while holding the same transaction as the append. The decision sequence separately guards stale user actions. A proposed sibling that never ran has no execution request.
+
+SQLite projects requests and approvals by request UUID. A resumed turn takes ownership of the unfinished request on the original branch. Startup and worker failure read the active turn and its indexed open requests, excluding events inherited across a workspace fork. Unknown outcomes get evidence and no automatic replay. A portable or earlier journal keeps its original bytes. Projection rebuilds can use unambiguous branch-local event order for older events without explicit references.

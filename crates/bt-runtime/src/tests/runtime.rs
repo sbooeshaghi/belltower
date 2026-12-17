@@ -1,7 +1,6 @@
 use super::support::completion_cost_breakdown;
 use super::{
-    BelltowerRuntime, BudgetEnforcementOutcome, PostTurnControlAction, ResumableToolCallKind,
-    UserMessageAdmission,
+    BelltowerRuntime, BudgetEnforcementOutcome, PostTurnControlAction, UserMessageAdmission,
 };
 use crate::{TurnAdapterFuture, TurnExecutionAdapters, TurnRunRequest};
 use bt_core::traits::{BoxFuture, BoxStream, Provider};
@@ -4440,6 +4439,25 @@ fn reopened_runtime_closes_interrupted_resumed_approval_turns() {
     assert!(resumed.finished_at.is_some());
 
     let events = reopened.all_events(session.session_id).expect("events");
+    let original = events
+        .iter()
+        .find(|e| matches!(e.payload, EventPayload::ToolCallRequested { .. }))
+        .unwrap()
+        .event_id;
+    for kind in [
+        "tool.operation.recorded",
+        "tool.approval.requested",
+        "tool.approval.resolved",
+        "tool.execution.finished",
+        "turn.started",
+    ] {
+        let event = events.iter().rev().find(|e| e.kind() == kind).unwrap();
+        assert_eq!(
+            event.attributes[bt_core::TOOL_REQUEST_EVENT_ATTRIBUTE],
+            json!(original),
+            "{kind}"
+        );
+    }
     let recovered_results = events
         .iter()
         .filter_map(|event| match &event.payload {
@@ -5212,12 +5230,7 @@ fn reused_call_id_inspection_and_resume_target_latest_pending_request() {
     assert!(inspection.result.is_none());
     assert!(
         runtime
-            .resumable_tool_call(
-                session.session_id,
-                call_id,
-                "shell",
-                ResumableToolCallKind::Approval,
-            )
+            .resumable_approval_call(session.session_id, call_id, "shell")
             .expect("resumable call")
             .is_some()
     );

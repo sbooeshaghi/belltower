@@ -15,8 +15,11 @@ pub const PROVIDER_ATTEMPT_ATTRIBUTE: &str = "belltower.provider.attempt";
 /// Provider-reported model on a finished call. The payload retains the requested model.
 pub const RESPONSE_MODEL_ATTRIBUTE: &str = "gen_ai.response.model";
 
-/// Exact ToolCallRequested event an agent approval refers to.
+/// UUID of the ToolCallRequested event for this invocation.
 pub const TOOL_REQUEST_EVENT_ATTRIBUTE: &str = "tool.request_event_id";
+
+/// A proposal abandoned before any invocation was admitted.
+pub const TOOL_NOT_STARTED_ATTRIBUTE: &str = "tool.not_started";
 
 /// Selection-time retention evidence on a session.settings.updated event.
 pub const PICKER_RETENTION_ATTRIBUTE: &str = "belltower.picker.retention";
