@@ -154,7 +154,10 @@ pub trait ToolLifecycleObserver {
         message: &Message,
     ) -> Result<ToolCallRequestDisposition>;
 
-    fn tool_approval_requested(&mut self, request: &TurnApprovalRequest) -> Result<()>;
+    fn tool_approval_requested(
+        &mut self,
+        request: &TurnApprovalRequest,
+    ) -> Result<ToolCallRequestDisposition>;
 
     fn tool_approval_resolved(&mut self, approval: &TurnApproval) -> Result<()>;
 
@@ -191,8 +194,11 @@ impl ToolLifecycleObserver for NoopToolLifecycleObserver {
         Ok(ToolCallRequestDisposition::Recorded)
     }
 
-    fn tool_approval_requested(&mut self, _request: &TurnApprovalRequest) -> Result<()> {
-        Ok(())
+    fn tool_approval_requested(
+        &mut self,
+        _request: &TurnApprovalRequest,
+    ) -> Result<ToolCallRequestDisposition> {
+        Ok(ToolCallRequestDisposition::Recorded)
     }
 
     fn tool_approval_resolved(&mut self, _approval: &TurnApproval) -> Result<()> {
@@ -794,12 +800,22 @@ impl TurnLoop {
                         tool_name: parsed.tool_name.clone(),
                         request,
                     };
-                    if let Err(error) = tool_lifecycle.tool_approval_requested(&approval_request) {
-                        observe_tool_lifecycle_failure(tool_lifecycle, &parsed, &error)?;
-                        return Err(error);
+                    match tool_lifecycle.tool_approval_requested(&approval_request) {
+                        Ok(ToolCallRequestDisposition::Recorded) => {
+                            outcome.approval_requests.push(approval_request);
+                            return Ok(Some(FinishReason::ToolUse));
+                        }
+                        Ok(ToolCallRequestDisposition::Cancelled) => {
+                            ToolExecutionOutcome::Cancelled(bt_tools::cancelled_tool_result(
+                                &parsed.tool_name,
+                                parsed.call_id.clone(),
+                            ))
+                        }
+                        Err(error) => {
+                            observe_tool_lifecycle_failure(tool_lifecycle, &parsed, &error)?;
+                            return Err(error);
+                        }
                     }
-                    outcome.approval_requests.push(approval_request);
-                    return Ok(Some(FinishReason::ToolUse));
                 }
             };
             let (mut result, cancelled_during_tool) = match result {
@@ -1555,7 +1571,10 @@ mod tests {
             Ok(super::ToolCallRequestDisposition::Recorded)
         }
 
-        fn tool_approval_requested(&mut self, request: &super::TurnApprovalRequest) -> Result<()> {
+        fn tool_approval_requested(
+            &mut self,
+            request: &super::TurnApprovalRequest,
+        ) -> Result<super::ToolCallRequestDisposition> {
             self.events
                 .lock()
                 .expect("lock")
@@ -1565,7 +1584,7 @@ mod tests {
                     "approval request observation failed".to_owned(),
                 ));
             }
-            Ok(())
+            Ok(super::ToolCallRequestDisposition::Recorded)
         }
 
         fn tool_approval_resolved(&mut self, approval: &super::TurnApproval) -> Result<()> {

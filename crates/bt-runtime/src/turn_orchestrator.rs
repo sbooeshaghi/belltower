@@ -380,7 +380,10 @@ impl ToolLifecycleObserver for RuntimeToolLifecycleObserver<'_> {
         })
     }
 
-    fn tool_approval_requested(&mut self, request: &TurnApprovalRequest) -> Result<()> {
+    fn tool_approval_requested(
+        &mut self,
+        request: &TurnApprovalRequest,
+    ) -> Result<ToolCallRequestDisposition> {
         let (_, event_id) = self
             .tool_request
             .take()
@@ -388,14 +391,18 @@ impl ToolLifecycleObserver for RuntimeToolLifecycleObserver<'_> {
             .ok_or_else(|| {
                 bt_core::BelltowerError::InvalidState("missing tool call for approval".into())
             })?;
-        self.runtime.record_approval_requested_for_request(
+        let recorded = self.runtime.record_approval_requested_for_request(
             self.session_id,
             self.branch_id,
             &request.request,
             Some(self.turn_id),
             Some(event_id),
         )?;
-        Ok(())
+        Ok(if recorded {
+            ToolCallRequestDisposition::Recorded
+        } else {
+            ToolCallRequestDisposition::Cancelled
+        })
     }
 
     fn tool_approval_resolved(&mut self, approval: &TurnApproval) -> Result<()> {

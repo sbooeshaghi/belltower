@@ -212,21 +212,30 @@ impl BelltowerRuntime {
             }
             events.push(event);
         }
+        Ok(self
+            .try_publish_tool_request(session_id, branch_id, turn_id, events)?
+            .then_some(request_id))
+    }
+
+    pub(super) fn try_publish_tool_request(
+        &self,
+        session_id: SessionId,
+        branch_id: bt_core::BranchId,
+        turn_id: TurnId,
+        events: Vec<EventEnvelope>,
+    ) -> Result<bool> {
         self.ensure_session_started_for(session_id, branch_id)?;
         self.take_store_append_fault_for_test()?;
         let mut store = self
             .store
             .lock()
             .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned()))?;
-        if store
-            .load_session_control(session_id)?
-            .is_some_and(|control| control.cancel_requested)
-        {
-            return Ok(None);
-        }
-        let commit = store.commit_live_events(events, Some((session_id, branch_id, turn_id)))?;
+        let Some(commit) = store.try_commit_tool_request(session_id, branch_id, turn_id, events)?
+        else {
+            return Ok(false);
+        };
         self.publish_commit(&store, commit);
-        Ok(Some(request_id))
+        Ok(true)
     }
 
     pub fn record_tool_operation_request_transition(

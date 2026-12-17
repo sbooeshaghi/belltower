@@ -95,6 +95,34 @@ impl SqliteSessionStore {
         if let Some((session, branch, turn)) = owner {
             Self::ensure_active_turn_owner_in_tx(&tx, session, branch, turn)?;
         }
+        Self::finish_event_batch(tx, events)
+    }
+
+    /// Stop and a new tool or approval request compete for the same write lock,
+    /// including when a second controller holds a different SQLite connection.
+    pub fn try_commit_tool_request(
+        &mut self,
+        session: SessionId,
+        branch: BranchId,
+        turn: TurnId,
+        events: Vec<EventEnvelope>,
+    ) -> Result<Option<JournalCommit>> {
+        Self::validate_active_turn_events(session, branch, turn, &events)?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(storage_error)?;
+        Self::ensure_active_turn_owner_in_tx(&tx, session, branch, turn)?;
+        if Self::cancel_requested_in_tx(&tx, session)? {
+            return Ok(None);
+        }
+        Self::finish_event_batch(tx, events).map(Some)
+    }
+
+    fn finish_event_batch(
+        tx: Transaction<'_>,
+        events: Vec<EventEnvelope>,
+    ) -> Result<JournalCommit> {
         let mut commit = JournalCommit::default();
         for event in events {
             commit.append(&tx, event)?;

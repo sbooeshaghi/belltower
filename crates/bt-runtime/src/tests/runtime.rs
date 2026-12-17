@@ -811,6 +811,84 @@ fn cancellation_race_never_appends_assistant_output_after_cancel_and_wins_termin
 }
 
 #[test]
+fn stop_between_request_and_approval_does_not_leave_a_prompt() {
+    let config = BelltowerConfig::from_embedded().expect("config");
+    let file = NamedTempFile::new().expect("tempfile");
+    let runtime = BelltowerRuntime::open(config, file.path()).expect("runtime");
+    let (session, branch) = runtime
+        .create_session(
+            "/tmp/project".into(),
+            ConnectionId::new("openai"),
+            Some("o4-mini".to_owned()),
+            SessionToolMode::Extended,
+            Some("cancel-tool-request-race".to_owned()),
+            None,
+        )
+        .expect("session creation");
+    let admitted = match runtime
+        .admit_user_message(
+            &session,
+            &branch,
+            Message::text(Role::User, "do not run the tool after cancellation"),
+        )
+        .expect("turn admission")
+    {
+        UserMessageAdmission::Started(admitted) => admitted,
+        _ => panic!("idle session must start"),
+    };
+    let _cancellation = runtime
+        .begin_active_turn_cancellation(session.session_id, branch.branch_id, admitted.turn_id())
+        .expect("register cancellation");
+    let request = approval_request(
+        session.session_id,
+        "late-approval",
+        "shell",
+        json!({"command":"echo test"}),
+    );
+    let event_id = runtime
+        .record_tool_batch_transition(
+            session.session_id,
+            branch.branch_id,
+            admitted.turn_id(),
+            request.call_id.clone(),
+            request.tool_name.clone(),
+            request.arguments.clone(),
+            ToolOperationContext::default(),
+            None,
+            &[],
+        )
+        .expect("request")
+        .expect("admitted");
+    runtime
+        .cancel_session(session.session_id, branch.branch_id, "stop before prompt")
+        .expect("stop");
+    assert!(
+        !runtime
+            .record_approval_requested_for_request(
+                session.session_id,
+                branch.branch_id,
+                &request,
+                Some(admitted.turn_id()),
+                Some(event_id)
+            )
+            .expect("prompt disposition")
+    );
+    assert!(
+        runtime
+            .pending_approvals(session.session_id)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        !runtime
+            .all_events(session.session_id)
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e.payload, EventPayload::ToolApprovalRequested { .. }))
+    );
+}
+
+#[test]
 fn canonical_cancel_wins_before_tool_request_and_prevents_execution_admission() {
     let config = BelltowerConfig::from_embedded().expect("config");
     let file = NamedTempFile::new().expect("tempfile");
