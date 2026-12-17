@@ -3759,6 +3759,33 @@ impl SqliteSessionStore {
             .optional().map_err(storage_error)
     }
 
+    /// A settings revision can leave the model unset. The admission event
+    /// fixes the actual connection default even if it changes on restart.
+    pub fn admitted_turn_settings(
+        &self,
+        session: SessionId,
+        branch: BranchId,
+        turn: TurnId,
+    ) -> Result<(u64, String)> {
+        let event: Option<String> = self.connection.query_row(
+            "SELECT e.event_json FROM execution_event_index i CROSS JOIN events e ON e.seq_id=i.seq_id
+             WHERE i.session_id=?1 AND i.turn_id=?2 AND e.branch_id=?3 AND e.event_kind='turn.started'",
+            params![session.to_string(),turn.to_string(),branch.to_string()],|row| row.get(0))
+            .optional().map_err(storage_error)?;
+        if let Some(raw) = event
+            && let EventPayload::TurnStarted {
+                settings_revision_id,
+                model,
+                ..
+            } = serde_json::from_str::<EventEnvelope>(&raw)?.payload
+        {
+            return Ok((settings_revision_id, model));
+        }
+        Err(BelltowerError::InvalidState(format!(
+            "turn `{turn}` is missing turn.started settings on its branch"
+        )))
+    }
+
     pub fn task_pending_approvals(&self, root: SessionId) -> Result<Vec<EventEnvelope>> {
         let mut stmt = self.connection.prepare_cached(
             "WITH RECURSIVE tree(id) AS (SELECT ?1 UNION SELECT session_id FROM sessions JOIN tree ON parent_session_id = tree.id)

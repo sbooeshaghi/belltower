@@ -1346,9 +1346,7 @@ async fn approve_tool(
                 return Err(error.into());
             }
         };
-        let turn_session = state
-            .runtime
-            .session_for_settings_revision(&resumable.session, resumed.settings_revision_id())?;
+        let turn_session = resumable.session.clone();
         let connection = state
             .runtime
             .connection(&turn_session.connection_id)

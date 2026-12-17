@@ -388,7 +388,7 @@ async fn approved_spawn_uses_the_paused_route_and_explicit_child_policy() {
     let chat = api
         .create_session(
             &serde_json::from_value(json!({
-                "project_root":directory.path(),"connection_id":"local","model_id":"original",
+                "project_root":directory.path(),"connection_id":"local",
                 "tool_mode":"extended"
             }))
             .unwrap(),
@@ -428,6 +428,14 @@ async fn approved_spawn_uses_the_paused_route_and_explicit_child_policy() {
         )
         .unwrap();
     drop(server);
+    // The initial turn admitted the old default. Neither its resumed
+    // request nor its delegated assignment may switch to this replacement.
+    config
+        .connections
+        .iter_mut()
+        .find(|c| c.id == chat.session.connection_id)
+        .unwrap()
+        .default_model = "replacement".into();
     let server = spawn_server_with_database_path(config.clone(), &db).await;
     server.request(&Client::new(),Method::POST,&format!("sessions/{id}/approve")).json(&json!({
         "call_id":"spawn_agent","tool_name":"spawn_agent","request_seq":seq,
@@ -443,7 +451,7 @@ async fn approved_spawn_uses_the_paused_route_and_explicit_child_policy() {
         .find(|c| c.parent_session_id == Some(id))
         .unwrap();
     let cid = child.session_id;
-    assert_eq!(child.model_id, chat.session.model_id);
+    assert_eq!(child.model_id.as_deref(), Some("o4-mini"));
     assert_eq!(child.connection_id, chat.session.connection_id);
     assert_eq!(child.tool_mode, SessionToolMode::Extended);
     settle(&api, cid).await;
@@ -460,7 +468,7 @@ async fn approved_spawn_uses_the_paused_route_and_explicit_child_policy() {
     {
         let sent = inputs.lock().unwrap();
         assert!(sent.len() >= 4);
-        assert!(sent.iter().all(|r| r["model"] == "original"));
+        assert!(sent.iter().all(|r| r["model"] == "o4-mini"));
         assert!(
             sent.iter()
                 .any(|r| r["messages"].to_string().contains("verified"))
