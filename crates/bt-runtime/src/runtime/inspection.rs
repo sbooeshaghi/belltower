@@ -485,7 +485,7 @@ impl BelltowerRuntime {
         let branch_id = branch_id.ok_or_else(|| missing("branch"))?;
         let turn_id = turn_id.ok_or_else(|| missing("turn"))?;
         let requested_seq_id = requested_seq_id.ok_or_else(|| missing("request sequence"))?;
-        let (settings_revision_id, model) =
+        let (settings_revision_id, _, model) =
             self.admitted_turn_settings(session_id, branch_id, turn_id)?;
         Ok(PendingToolCallContext {
             branch_id,
