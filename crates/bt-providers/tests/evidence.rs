@@ -155,6 +155,13 @@ async fn malformed_truncated_and_http_failure_bytes_survive_before_error() {
             b"data: {\"choices\":[{\"delta\":{\"reasoning\":\"check\",\"content\":\"partial\"}}]}\n\n".to_vec(),
             200,
         ),
+        (
+            concat!(
+                r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"one","function":{"name":"write","arguments":"{}"}},{"index":2,"id":"two"}]},"finish_reason":"tool_calls"}]}"#,
+                "\n\ndata: [DONE]\n\n"
+            ).as_bytes().to_vec(),
+            200,
+        ),
         (b"data: [DONE]\n\n".to_vec(), 200),
         (b"data: \xff\n\n".to_vec(), 200),
         (b"data: {\"choices\":".to_vec(), 200),
@@ -171,6 +178,9 @@ async fn malformed_truncated_and_http_failure_bytes_survive_before_error() {
             }
         }
         assert!(failed, "{body:?}");
+        assert!(!chunks.iter().flat_map(|chunk| &chunk.deltas).any(|delta|
+            matches!(delta, CompletionDelta::CloseToolCall { .. })
+        ));
         assert_eq!(response_bytes(&chunks), body);
         server.abort();
     }
