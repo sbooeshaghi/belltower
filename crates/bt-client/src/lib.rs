@@ -593,7 +593,20 @@ impl BelltowerClient {
         &self,
         session_id: SessionId,
     ) -> Result<Vec<bt_core::EventEnvelope>> {
-        let first = self.session_events(session_id, None).await?;
+        self.collect_session_events(session_id, None, |_| true)
+            .await
+    }
+
+    /// # Remote client-safe
+    /// Drain short or full pages through the initial head, retaining only
+    /// matching events. The cursor advances even across entirely filtered pages.
+    pub async fn collect_session_events(
+        &self,
+        session_id: SessionId,
+        after: Option<i64>,
+        mut keep: impl FnMut(&bt_core::EventEnvelope) -> bool,
+    ) -> Result<Vec<bt_core::EventEnvelope>> {
+        let first = self.session_events(session_id, after).await?;
         let Some(head) = first.last_seq_id else {
             return if first.events.is_empty() {
                 Ok(Vec::new())
@@ -604,7 +617,7 @@ impl BelltowerClient {
             };
         };
         let mut page = first;
-        let mut cursor = 0;
+        let mut cursor = after.unwrap_or_default();
         let mut events = Vec::new();
         loop {
             let previous = cursor;
@@ -623,7 +636,9 @@ impl BelltowerClient {
                     return Ok(events);
                 }
                 cursor = seq;
-                events.push(event);
+                if keep(&event) {
+                    events.push(event);
+                }
             }
             if cursor >= head {
                 return Ok(events);

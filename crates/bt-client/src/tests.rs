@@ -480,6 +480,7 @@ fn public_belltower_client_methods_have_consumer_mode_annotations() {
         "run_shell_command",
         "session_events",
         "all_session_events",
+        "collect_session_events",
         "session_turns",
         "wait_for_session_settle",
         "session_execution",
@@ -575,7 +576,8 @@ async fn all_events_follows_page_cursor_and_stops_at_initial_head() {
                     .and_then(|v| v.parse::<i64>().ok())
                     .unwrap_or(0);
                 received.lock().unwrap().push(cursor);
-                let events = ((cursor + 1)..=(cursor + 500).min(1205))
+                let size = if cursor == 0 { 1 } else { 500 };
+                let events = ((cursor + 1)..=(cursor + size).min(1205))
                     .map(|seq| {
                         let mut event = bt_core::EventEnvelope::new(
                             session,
@@ -609,7 +611,13 @@ async fn all_events_follows_page_cursor_and_stops_at_initial_head() {
     let events = client.all_session_events(session).await.unwrap();
     assert_eq!(events.len(), 1201);
     assert_eq!(events.last().unwrap().seq_id, Some(1201));
-    assert_eq!(*cursors.lock().unwrap(), vec![0, 500, 1000]);
+    assert_eq!(*cursors.lock().unwrap(), vec![0, 1, 501, 1001]);
+    let late = client
+        .collect_session_events(session, Some(1), |e| e.seq_id == Some(1203))
+        .await
+        .unwrap();
+    assert_eq!(late.len(), 1);
+    assert_eq!(late[0].seq_id, Some(1203));
     server.abort();
 }
 
