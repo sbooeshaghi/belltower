@@ -1,4 +1,5 @@
-//! A controller owns one private Docker volume, worker and journal. A different
+//! Bind a journal to one durable folder. The host selects its launcher.
+//! For engine-backed folders a controller owns a private volume. A different
 //! engine, image or missing volume must never silently bind existing history.
 //! A release's default image is only for new workers. Existing journals are
 //! bound to the immutable image and container recorded at creation.
@@ -11,6 +12,38 @@ use std::{
     time::Duration,
 };
 use tokio::process::Command;
+
+#[cfg(target_os = "linux")]
+mod scheduled;
+
+pub(super) fn probe() -> io::Result<&'static str> {
+    #[cfg(target_os = "linux")]
+    if scheduled::in_job() {
+        scheduled::worker()?;
+        return Ok("managed");
+    }
+    Ok("engine")
+}
+
+pub(super) async fn open_shared(dir: &Path, database: &Path) -> io::Result<Workspace> {
+    if !dir.is_absolute() || probe()? != "managed" {
+        return Err(io::Error::other(
+            "This host cannot open the original isolated folder.",
+        ));
+    }
+    let _guard = provision_lock(dir)?;
+    if dir.join("scope.json").try_exists()?
+        || (database.try_exists()? && !dir.join("managed.json").try_exists()?)
+    {
+        return Err(io::Error::other(
+            "Restore the original folder before reopening this chat.",
+        ));
+    }
+    #[cfg(target_os = "linux")]
+    return scheduled::open(dir).await;
+    #[cfg(not(target_os = "linux"))]
+    Err(io::ErrorKind::Unsupported.into())
+}
 
 #[derive(Serialize, Deserialize)]
 struct Scope {
@@ -27,10 +60,10 @@ async fn docker(local: Option<&Engine>, args: &[&str]) -> io::Result<String> {
         Engine::docker(local).args(args).kill_on_drop(true).output(),
     )
     .await
-    .map_err(|_| io::Error::other("Docker timed out"))??;
+    .map_err(|_| io::Error::other("Isolated folder setup timed out"))??;
     if !out.status.success() {
         return Err(io::Error::other(format!(
-            "Docker {} failed. Check the engine and your permissions.",
+            "Isolated folder setup failed during {}. Check the host and your permissions.",
             args[0]
         )));
     }
@@ -69,7 +102,7 @@ async fn new_image(dir: &Path) -> io::Result<Option<String>> {
             .await?;
         if !output.status.success() {
             return Err(io::Error::other(
-                "Cannot prepare the verified Belltower worker. Check Docker and installation logs.",
+                "Cannot prepare an isolated folder. Check the host installation logs.",
             ));
         }
         String::from_utf8_lossy(&output.stdout).trim().to_owned()
@@ -182,7 +215,7 @@ impl Scope {
             || !id.bytes().all(|c| c.is_ascii_hexdigit())
         {
             return Err(io::Error::other(
-                "The sandbox engine, image or volume has changed. Restore the original sandbox before continuing.",
+                "The host installation or storage has changed. Restore the original isolated folder before continuing.",
             ));
         }
         let inspect = docker(
@@ -225,6 +258,50 @@ impl Scope {
     }
 }
 
+fn provision_lock(dir: &Path) -> io::Result<fs::File> {
+    // The bundled controller also checks these permissions before it prepares an image.
+    let mut state = fs::DirBuilder::new();
+    state.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut state, 0o700);
+    state.create(dir)?;
+    if !dir.symlink_metadata()?.is_dir() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("provision.lock"))?;
+    lock.try_lock()
+        .map_err(|_| io::Error::other("Another controller is preparing this isolated folder."))?;
+    Ok(lock)
+}
+
+// An unbound folder with retained files is an interrupted setup or a lost
+// binding. Never treat it as a first run, even outside its original job.
+fn managed_bound(dir: &Path) -> io::Result<bool> {
+    let pin = dir.join("managed.json");
+    if pin.is_symlink() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    if pin.try_exists()? {
+        return Ok(true);
+    }
+    if dir.try_exists()? {
+        for entry in fs::read_dir(dir)? {
+            let name = entry?.file_name();
+            let name = name.as_encoded_bytes();
+            if name.starts_with(b"files-") || name.starts_with(b"worker-") {
+                return Err(io::Error::other(
+                    "Restore the original isolated folder binding.",
+                ));
+            }
+        }
+    }
+    Ok(false)
+}
+
 pub(super) async fn open(desktop: bool) -> io::Result<Workspace> {
     let dir = bt_core::config_dir()
         .join(if desktop {
@@ -234,26 +311,38 @@ pub(super) async fn open(desktop: bool) -> io::Result<Workspace> {
         })
         .into_std_path_buf();
     let path = dir.join("scope.json");
-    let bound = path.try_exists()?;
-    if !bound && helper().is_none() && env::var_os("BELLTOWER_WORKER_IMAGE").is_none() {
+    #[cfg(target_os = "linux")]
+    let scheduled = scheduled::in_job();
+    #[cfg(not(target_os = "linux"))]
+    let scheduled = false;
+    if !scheduled
+        && !managed_bound(&dir)?
+        && !path.try_exists()?
+        && helper().is_none()
+        && env::var_os("BELLTOWER_WORKER_IMAGE").is_none()
+    {
         return Ok(Workspace::ModelOnly);
     }
-    // The bundled controller also checks these permissions before it prepares an image.
-    let mut state = fs::DirBuilder::new();
-    state.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut state, 0o700);
-    state.create(&dir)?;
-    let lock = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(dir.join("provision.lock"))?;
-    lock.try_lock()
-        .map_err(|_| io::Error::other("Another controller is preparing this sandbox."))?;
+    let _guard = provision_lock(&dir)?;
     // Hold the lock through engine discovery so callers can distinguish a cold
     // start from an unresponsive server. Recheck binding after taking the lock.
     let bound = path.try_exists()?;
+    let managed = managed_bound(&dir)?;
+    if (managed && !scheduled) || (bound && scheduled) {
+        return Err(io::Error::other(
+            "Reopen this isolated folder on its original host.",
+        ));
+    }
+    #[cfg(target_os = "linux")]
+    if scheduled {
+        return match scheduled::open(&dir).await {
+            Err(error) if !managed && !managed_bound(&dir)? => {
+                eprintln!("Could not prepare an isolated folder on this host: {error}");
+                Ok(Workspace::ModelOnly)
+            }
+            result => result,
+        };
+    }
     // Never try a different engine after an explicit operator override.
     let endpoint = if let Some((tool, resources)) =
         helper().filter(|_| env::var_os("BELLTOWER_WORKER_IMAGE").is_none())
@@ -287,7 +376,7 @@ pub(super) async fn open(desktop: bool) -> io::Result<Workspace> {
         _ if !bound => return Ok(Workspace::ModelOnly),
         _ => {
             return Err(io::Error::other(
-                "Start the original Docker engine to reopen this sandbox.",
+                "Restore the original host connection to reopen this isolated folder.",
             ));
         }
     };

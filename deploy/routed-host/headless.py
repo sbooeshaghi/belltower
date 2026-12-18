@@ -39,16 +39,16 @@ async def check_worker(image):
     except TimeoutError:
         probe.kill()
         await probe.wait()
-        raise ValueError("Docker timed out starting the container runtime.") from None
+        raise ValueError("The host timed out preparing isolated folders.") from None
     if probe.returncode:
         detail = errors.decode(errors="replace").strip()
-        raise ValueError("The gateway could not start the container runtime. " + detail[:500])
+        raise ValueError("The host could not prepare isolated folders. " + detail[:500])
     try:
         surfaces = json.loads(reply)
     except ValueError:
         surfaces = None
     if not isinstance(surfaces, list):
-        raise ValueError("The worker returned an invalid container validation response.")
+        raise ValueError("The host could not verify isolated folder access.")
 
 
 async def prepare(state, origin, pin, cert, secret, image, update):

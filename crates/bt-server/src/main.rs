@@ -91,6 +91,11 @@ struct Args {
     /// Execute project tools in this existing Docker container at /workspace.
     #[arg(long)]
     workspace_container: Option<String>,
+    /// Host-only provisioning contract. Never accepted from an HTTP request.
+    #[arg(long, hide = true, requires_all = ["web","database","join_token_file"], conflicts_with_all = ["workspace_container","owner_folders","manage_keys","desktop_account"])]
+    isolated_state: Option<std::path::PathBuf>,
+    #[arg(long, hide = true, exclusive = true)]
+    isolation_probe: bool,
     /// Private host journal for direct messages. No execution routes or filesystem.
     #[arg(long, hide = true, requires_all = ["join_token_file", "database"], conflicts_with_all = ["workspace_container", "native_only", "desktop", "web", "manage_keys", "connection"])]
     messages_only: bool,
@@ -207,6 +212,10 @@ async fn main() -> std::process::ExitCode {
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
+    if args.isolation_probe {
+        println!("{}", sandbox::probe()?);
+        return Ok(());
+    }
     let account = bt_auth::account::Account::open()?;
     if let Some(ref action) = args.desktop_account {
         return identity::desktop(account, action).await;
@@ -221,6 +230,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
     let desktop = args.desktop;
     let result = tokio::select! {
+        _ = termination() => return Ok(()),
         result = serve(args, &session) => {
             // The Mac shell handles a second copy separately from account expiry.
             if desktop
@@ -237,6 +247,25 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(77);
     }
     Ok(result?)
+}
+
+// Drop runtime and journal owners on service stop, including a scheduled job ending.
+async fn termination() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let (Ok(mut stop), Ok(mut interrupt)) = (
+            signal(SignalKind::terminate()),
+            signal(SignalKind::interrupt()),
+        ) {
+            tokio::select! {
+                _ = stop.recv() => (),
+                _ = interrupt.recv() => (),
+            }
+            return;
+        }
+    }
+    std::future::pending::<()>().await;
 }
 
 fn open_state(
@@ -335,6 +364,14 @@ async fn serve(
     trace.mark("runtime.open.start");
     let workspace = match &args.workspace_container {
         Some(name) => bt_workspace::Workspace::attach(name).await?,
+        None if args.isolated_state.is_some() => {
+            let dir = args.isolated_state.as_deref().expect("checked");
+            sandbox::open_shared(
+                dir,
+                std::path::Path::new(args.database.as_deref().expect("required")),
+            )
+            .await?
+        }
         None if args.messages_only => bt_workspace::Workspace::ModelOnly,
         None if args.native_only => bt_workspace::Workspace::Local,
         None if !args.web && std::env::var("BELLTOWER_TRUSTED_NATIVE").as_deref() == Ok("1") => {

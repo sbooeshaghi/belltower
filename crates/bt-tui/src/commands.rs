@@ -128,7 +128,7 @@ pub(super) const COMMAND_REGISTRY: &[CommandDef] = &[
         canonical: "host",
         aliases: &[],
         args_hint: "",
-        description: "Manage remote access and isolated hosting",
+        description: "Manage remote access",
         surface: CommandSurface::SlashPrimary,
         allow_during_request: false,
     },

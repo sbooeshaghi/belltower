@@ -270,7 +270,7 @@ def analyze(root, bins, container=None, nested_project=False):
             try:
                 api("/sessions", {"project_root": str(project), "connection_id": "assay"})
             except HTTPError as exc:
-                assert exc.code == 400 and b"Choose /workspace" in exc.read()
+                assert exc.code == 400, exc.read()
             else:
                 raise AssertionError("Container accepted a host directory")
             assert not json.loads(api("/chats"))["sessions"]

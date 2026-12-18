@@ -118,8 +118,12 @@ def linux(out, arch, runtime=None, libc="gnu"):
     if arch not in ("arm64", "amd64"):
         raise ValueError("Choose arm64 or amd64 for a Linux host.")
     bundle_runtime(out, arch, runtime)
-    binaries = build_binaries(arch, f"unknown-linux-{libc}", ["bt-hostctl"])
+    binaries = build_binaries(arch, f"unknown-linux-{libc}", ["bt-hostctl", "bt-workspace"])
     shutil.copy2(binaries["bt-hostctl"], out / "hostctl")
+    # The isolation runtime mounts this directory into project processes.
+    worker = out / "worker"
+    worker.mkdir(exist_ok=True)
+    shutil.copy2(binaries["bt-workspace"], worker / "bt-workspace")
     with tempfile.TemporaryDirectory() as temp:
         image_id = Path(temp) / "image"
         run("docker", "build", "--platform", f"linux/{arch}", "--iidfile", str(image_id),

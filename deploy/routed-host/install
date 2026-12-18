@@ -27,6 +27,13 @@ with tempfile.TemporaryDirectory(dir=destination) as temp:
     subprocess.run(["cargo", "install", "--locked", "--force", "--path", repo / "crates/belltower", "--root", root], check=True)
     for crate in ("bt-server", "bt-tui", "bt-recorder"):
         subprocess.run(["cargo", "install", "--locked", "--path", repo / "crates" / crate, "--root", root], check=True)
+    worker = destination / "worker"
+    if worker.is_symlink():
+        sys.exit("Restore the original worker installation before updating.")
+    worker.mkdir(exist_ok=True)
+    if any(entry.name != "bt-workspace" for entry in worker.iterdir()):
+        sys.exit("Unexpected files in the worker installation.")
+    os.replace(stage / "worker/bt-workspace", worker / "bt-workspace")
     shutil.copytree(stage / "gateway-lib", destination / "gateway-lib", dirs_exist_ok=True)
     for name in ("source.tar.gz", "hostctl", "gateway", "runtime.json"):
         os.replace(stage / name, destination / name)

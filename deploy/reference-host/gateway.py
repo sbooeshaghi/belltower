@@ -18,7 +18,7 @@ from urllib.parse import unquote, urlencode
 from aiohttp import ClientError, ClientSession, ClientTimeout, DummyCookieJar, web
 from identity import AuthorLink, Orcid, clean_name
 from site_config import CALLBACK, ORCID_ID, ORCID_SITES, https_origin, load_site, provider_environment
-from store import Store, digest
+from store import JournalNeedsRecovery, Store, digest
 from workers import REPO, Workers, WorkspaceStartError
 
 COOKIE = "__Host-bt-user"
@@ -100,9 +100,9 @@ async def guard(request, handler):
     ):
         raise web.HTTPForbidden()
     space = request.match_info.get("space") or request.query.get("space")
-    if space and "device_account" not in request and not request.app["store"].shared(space):
-        raise web.HTTPNotFound()
     try:
+        if space and "device_account" not in request and not request.app["store"].shared(space):
+            raise web.HTTPNotFound()
         if space and space == getattr(request.app["workers"], "host_folders", None):
             if identity(request)["subject"] != request.app["initial_owner"]:
                 raise web.HTTPNotFound()
@@ -112,7 +112,7 @@ async def guard(request, handler):
     except WorkspaceStartError as error:
         logging.getLogger(__name__).warning("Workspace startup failed", exc_info=True)
         raise web.HTTPServiceUnavailable(text="The host is online, but the chat service could not start. "
-            "Ask the host operator to check the controller log and Docker status, then retry.") from error
+            "Ask the host operator to check the controller log, then retry.") from error
     except (ValueError, KeyError, TypeError):
         raise web.HTTPBadRequest(text="Invalid request.")
     except sqlite3.OperationalError as error:
@@ -241,7 +241,11 @@ async def invitation_details(request, info):
                 response.raise_for_status()
                 sessions = (await response.json())["sessions"]
         else:
-            sessions = await asyncio.to_thread(workers.conversation_rows, space)
+            try:
+                sessions = await asyncio.to_thread(workers.conversation_rows, space)
+            except JournalNeedsRecovery:
+                # A link preview cannot authorize starting this host.
+                sessions = []
         info["people_only"] = root in request.app["store"].human_chats(space)
         info.update(chat_invitation_access(workers, space, info["people_only"]))
         info["title"] = next((s.get("display_name") for s in sessions if s["session_id"] == root), None)
@@ -681,7 +685,14 @@ async def chat_listing(request, space, sessions, *, activity, incoming=None):
     messages = []
     if peers:
         # A busy message journal must not block streams for other users.
-        messages = await asyncio.to_thread(request.app["workers"].message_activity, peers, subject)
+        workers = request.app["workers"]
+        try:
+            messages = await asyncio.to_thread(workers.message_activity, peers, subject)
+        except JournalNeedsRecovery:
+            # Only the fileless controller may recover its own previous WAL.
+            identity(request)
+            await workers.messages()
+            messages = await asyncio.to_thread(workers.message_activity, peers, subject)
         identity(request)
         peers = store.direct_peers(space, subject)
     members = store.directory(space, subject)
@@ -796,9 +807,13 @@ async def proxy_workspace(request):
         return await chat_audience(request, space, watch[1], subject)
     directory = method == "GET" and path == "chats" and request.query.get("view") == "directory"
     if directory and not personal:
-        sessions = await asyncio.to_thread(workers.conversation_rows, space)
-        rows = directory_rows(sessions)
-        return web.json_response(await chat_listing(request, space, rows, activity=True))
+        try:
+            sessions = await asyncio.to_thread(workers.conversation_rows, space)
+        except JournalNeedsRecovery:
+            # Use the authorized controller path below for a one-time conversion.
+            reauthorize()
+        else:
+            return web.json_response(await chat_listing(request, space, directory_rows(sessions), activity=True))
     # The space in the URL is proof of membership, not the location of a DM.
     # Decide before touching the folder's engine, provider config or controller.
     opening = (method, path) == ("POST", "direct")

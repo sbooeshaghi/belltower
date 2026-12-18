@@ -192,7 +192,7 @@ class PrivateSandbox(unittest.IsolatedAsyncioTestCase):
                     )
                     _, err = await asyncio.wait_for(failed.communicate(), 12)
                     self.assertNotEqual(failed.returncode, 0)
-                    self.assertIn(b"image or volume has changed", err)
+                    self.assertIn(b"installation or storage has changed", err)
                     del env["BELLTOWER_WORKER_IMAGE"]
                     await self.task(root, env)
                     self.assertEqual(json.loads(path.read_text()), scope)
@@ -209,7 +209,7 @@ class PrivateSandbox(unittest.IsolatedAsyncioTestCase):
                     )
                     _, err = await asyncio.wait_for(failed.communicate(), 12)
                     self.assertNotEqual(failed.returncode, 0)
-                    self.assertIn(b"original Docker engine", err)
+                    self.assertIn(b"original host connection", err)
                     self.assertFalse((config / "model-only.sqlite").exists())
                     if not os.environ.get("BT_TEST_BUNDLED_RUNTIME"):
                         env["BELLTOWER_WORKER_IMAGE"] = image

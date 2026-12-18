@@ -289,7 +289,7 @@ try {
   await page.unroute(initialChats);
   assert.equal(attempts,1,'An unauthorized first listing must not loop');
   peer = null;
-  workspaceError = 'The host is online, but the workspace could not start. Ask the host operator to check Docker.';
+  workspaceError = 'This host couldn’t prepare an isolated folder. Retry or use another host.';
   await open(host,first,labChat);
   await page.locator('#loading').getByText(workspaceError,{exact:true}).waitFor();
   workspaceError = null;

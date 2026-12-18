@@ -590,9 +590,7 @@ pub(crate) async fn wait_for_server(
                 break;
             }
             if !announced {
-                eprintln!(
-                    "Preparing your private sandbox. The first download may take a few minutes."
-                );
+                eprintln!("Preparing private folders. The first setup may take a few minutes.");
                 announced = true;
             }
             deadline = started_at.elapsed() + timeout;

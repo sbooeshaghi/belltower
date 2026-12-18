@@ -52,6 +52,7 @@ jobs:
             oraclelinux:9 bash -euo pipefail -c '
               curl -fsSL --retry 3 "$INSTALLER_URL" | sh
               cd "$BELLTOWER_INSTALL_PREFIX/share/belltower/cli/current"
+              grep -Fq "  belltower-host/worker/bt-workspace" .payload.sha256
               sha256sum --check .payload.sha256
               exec sh /source/deploy/routed-host/check-oracle-runtime'
 

@@ -98,7 +98,6 @@ pub(super) fn host(action: &str, state: Option<PathBuf>) -> Result<()> {
             ("Check host status", "status"),
             ("Start remote access", "start"),
             ("Stop remote access", "stop"),
-            ("Enable isolated hosting with Docker", "containers"),
             ("Back", ""),
         ];
         let labels = actions

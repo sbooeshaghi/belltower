@@ -328,6 +328,32 @@ fn start(_: &Path) -> io::Result<Endpoint> {
 }
 
 #[cfg(target_os = "linux")]
+fn rootless_launcher(program: &Path) -> io::Result<Command> {
+    // Static RootlessKit needs USER when the account comes from directory
+    // services. Resolve the effective user through the host's name service.
+    let id = if Path::new("/usr/bin/id").is_file() {
+        "/usr/bin/id"
+    } else {
+        "/bin/id"
+    };
+    let output = Command::new(id).arg("-un").env_clear().output()?;
+    let user = std::str::from_utf8(&output.stdout)
+        .map_err(Error::other)?
+        .trim_end();
+    if !output.status.success() || user.is_empty() {
+        return Err(Error::other(
+            "Cannot identify the user for rootless Docker.",
+        ));
+    }
+    let mut command = Command::new(program);
+    command.env_clear().env("USER", user).env(
+        "HOME",
+        env::home_dir().ok_or_else(|| Error::other("Missing home directory."))?,
+    );
+    Ok(command)
+}
+
+#[cfg(target_os = "linux")]
 fn start(root: &Path) -> io::Result<Endpoint> {
     use std::os::unix::process::CommandExt;
     let uid = rustix::process::getuid().as_raw();
@@ -405,16 +431,11 @@ fn start(root: &Path) -> io::Result<Endpoint> {
         PathBuf::from("/sbin"),
     ];
     paths.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
-    let mut child = Command::new(dir.join("docker-rootless-extras/dockerd-rootless.sh"))
+    let mut child = rootless_launcher(&dir.join("docker-rootless-extras/dockerd-rootless.sh"))?
         .process_group(0)
         .stdin(Stdio::null())
         .stderr(log.try_clone()?)
         .stdout(log)
-        .env_clear()
-        .env(
-            "HOME",
-            env::home_dir().ok_or_else(|| Error::other("Missing home directory."))?,
-        )
         .env("PATH", env::join_paths(paths).map_err(Error::other)?)
         .env("XDG_RUNTIME_DIR", &runtime)
         .env(
@@ -449,4 +470,24 @@ fn start(root: &Path) -> io::Result<Endpoint> {
         "This host cannot start a private engine. Check user namespaces and subordinate IDs. Details in {}",
         root.join("engine.log").display()
     )))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn rootless_launcher_resolves_the_service_account_without_inheriting_its_environment() {
+    let output = rootless_launcher(Path::new("/usr/bin/env"))
+        .unwrap()
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let vars = String::from_utf8(output.stdout).unwrap();
+    let user = Command::new("id").arg("-un").output().unwrap();
+    assert!(user.status.success());
+    let login = String::from_utf8(user.stdout).unwrap();
+    assert!(
+        vars.lines()
+            .any(|v| v == format!("USER={}", login.trim_end()))
+    );
+    assert!(vars.lines().any(|v| v.starts_with("HOME=")));
+    assert_eq!(vars.lines().count(), 2);
 }

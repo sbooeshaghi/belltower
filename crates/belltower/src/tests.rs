@@ -48,6 +48,21 @@ fn readme_native_quickstart_uses_a_supported_entrypoint() {
     );
 }
 
+#[test]
+fn service_help_omits_operator_only_workspace_preparation() {
+    use clap::Parser;
+
+    let help = super::Cli::try_parse_from(["belltower", "service", "--help"]).unwrap_err();
+    assert_eq!(help.kind(), clap::error::ErrorKind::DisplayHelp);
+    assert!(!help.to_string().contains("containers"));
+
+    let cli = super::Cli::try_parse_from(["belltower", "service", "containers"]).unwrap();
+    assert!(matches!(
+        cli.command,
+        Some(super::CommandSet::Service { action, .. }) if action == "containers"
+    ));
+}
+
 fn test_connection(provider: &str) -> ConnectionDescriptor {
     ConnectionDescriptor {
         id: ConnectionId::new(provider),

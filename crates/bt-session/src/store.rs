@@ -1,4 +1,5 @@
-use crate::{CompletionCostReprojector, ReprojectionReport, StoredSessionEvent, apply_migrations};
+use crate::migration::{NodeClaim, migrate_claimed};
+use crate::{CompletionCostReprojector, ReprojectionReport, StoredSessionEvent};
 use bt_core::{
     ApprovalScope, BelltowerError, BranchHead, BranchId, BranchRecord, BudgetConfig, ConnectionId,
     EventEnvelope, EventPayload, MAX_RELATED_SESSION_DEPTH, MAX_RELATED_SESSION_DESCENDANTS,
@@ -13,6 +14,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use std::collections::HashSet;
 use std::fs::File;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 use time::OffsetDateTime;
 
@@ -124,6 +126,8 @@ fn parse_related_message_record(
 pub struct SqliteSessionStore {
     connection: Connection,
     _controller_lock: Option<File>,
+    // Fields drop in declaration order. Keep ownership through SQLite close.
+    node_claim: Option<Arc<NodeClaim>>,
 }
 
 mod codec;
@@ -213,14 +217,20 @@ impl SqliteSessionStore {
     }
 
     fn from_connection(connection: Connection, controller_lock: Option<File>) -> Result<Self> {
-        connection
-            .busy_timeout(SQLITE_BUSY_TIMEOUT)
-            .map_err(storage_error)?;
-        apply_migrations(&connection).map_err(storage_error)?;
-        Ok(Self {
+        let node_claim = NodeClaim::for_database(&connection)
+            .map_err(storage_error)?
+            .map(Arc::new);
+        let store = Self {
             connection,
             _controller_lock: controller_lock,
-        })
+            node_claim,
+        };
+        store
+            .connection
+            .busy_timeout(SQLITE_BUSY_TIMEOUT)
+            .map_err(storage_error)?;
+        migrate_claimed(&store.connection, store.node_claim.as_deref()).map_err(storage_error)?;
+        Ok(store)
     }
 
     /// Bind before recovering interrupted work. Older journals belong to local execution.
@@ -273,6 +283,7 @@ impl SqliteSessionStore {
         Ok(Some(Self {
             connection,
             _controller_lock: None,
+            node_claim: self.node_claim.clone(),
         }))
     }
 

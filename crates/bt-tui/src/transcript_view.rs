@@ -55,7 +55,7 @@ pub(super) fn merged_rendered_transcript_entries(
             messages.get(message_index),
             operator_commands.get(command_index),
         ) {
-            (Some(message), Some(command))
+            (Some(message), Some(_))
                 if sequenced_entry_before(message_seq_id, command_seq_id, true) =>
             {
                 if let Some(rendered) = rendered_scrollback_message(

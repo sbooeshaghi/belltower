@@ -8,16 +8,19 @@ import subprocess
 import sys
 import time
 
+# Started at the verified volume root, before project_dir enters a chat.
+ROOT = os.getcwd()
+
 
 def free():
-    info = os.statvfs("/workspace")
+    info = os.statvfs(ROOT)
     return info.f_bavail * info.f_frsize
 
 
 def usage():
     # A concurrent rename can race a traversal. Never accept partial totals.
     for _ in range(3):
-        size = subprocess.run(["/usr/bin/du", "-sx", "-B1", "/workspace"],
+        size = subprocess.run(["/usr/bin/du", "-sx", "-B1", ROOT],
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         if size.returncode == 0:
             return int(size.stdout.split()[0])

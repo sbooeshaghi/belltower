@@ -14,6 +14,7 @@ import tempfile
 import unittest
 
 SCRIPT = Path(__file__).with_name("install.sh").resolve()
+WORKER_DIR = Path("belltower-host/worker")
 ARCH = {"arm64": "aarch64", "amd64": "x86_64"}.get(platform.machine(), platform.machine())
 
 
@@ -69,12 +70,17 @@ cp "$BT_TEST_ASSETS/$name" "$2"
         for name in ("sudo", "apt-get", "dnf", "usermod", "systemctl"):
             executable(self.tools / name, '#!/bin/sh\necho "$0" >> "$BT_TEST_LOG.admin"\nexit 1\n')
 
-    def fixture(self, version="v0.1.0"):
+    def fixture(self, version="v0.1.0", worker_files=("bt-workspace",)):
         folder = f"belltower-{version}-{ARCH}-unknown-linux-musl"
         archive = self.assets / f"{folder}.tar.gz"
+        files = (
+            "belltower", "bt-server", "bt-tui", "bt-record",
+            "belltower-host/hostctl", "belltower-host/gateway", "belltower-host/runtime.json",
+            "belltower-host/gateway-lib/bin/python",
+            "belltower-host/gateway-lib/app/deploy/routed-host/linux_service.py",
+        )
         with tarfile.open(archive, "w:gz") as tar:
-            for name in ("belltower", "bt-server", "bt-tui", "bt-record",
-                         "belltower-host/hostctl", "belltower-host/gateway", "belltower-host/gateway-lib/bin/python", "belltower-host/gateway-lib/app/deploy/routed-host/linux_service.py", "belltower-host/runtime.json"):
+            for name in (*files, *(WORKER_DIR / part for part in worker_files)):
                 data = (b'#!/bin/sh\nprintf "[%s]\\n" "$*" >> "$BT_TEST_LOG"\n'
                         b'umask > "$BT_TEST_LOG.umask"\n'
                         + f'if [ "$1" = --version ]; then echo "belltower {version[1:]}"; fi\n'.encode())
@@ -186,6 +192,35 @@ class InstallerTests(unittest.TestCase):
         archive.unlink()
         self.assertEqual(install.install().returncode, 0)
         self.assertEqual(binary.resolve().parent, repaired)
+
+    def test_worker_is_private_to_release_and_covered_by_integrity_check(self):
+        install = self.fixture
+        result = install.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        binary = install.prefix / "bin/belltower"
+        release = binary.resolve().parent
+        worker = release / WORKER_DIR / "bt-workspace"
+        self.assertEqual(list(worker.parent.iterdir()), [worker])
+        self.assertTrue(os.access(worker, os.X_OK))
+        self.assertFalse((install.prefix / "bin/bt-workspace").exists())
+        self.assertIn(f"{checksum(worker)}  {WORKER_DIR}/bt-workspace",
+                      (release / ".payload.sha256").read_text().splitlines())
+        worker.write_bytes(b"unexpected worker bytes")
+        result = install.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotEqual(binary.resolve().parent, release)
+        self.assertNotEqual((binary.resolve().parent / WORKER_DIR / "bt-workspace").read_bytes(),
+                            worker.read_bytes())
+
+    def test_incomplete_or_overbroad_worker_bundle_is_rejected(self):
+        install = self.fixture
+        for files in ((), ("bt-workspace", "bt-server")):
+            with self.subTest(files=files):
+                install.fixture(worker_files=files)
+                result = install.install()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("release payload is incomplete", result.stderr)
+                self.assertFalse((install.prefix / "bin/belltower").exists())
 
     def test_tagged_installer_uses_its_release_when_latest_changes(self):
         install = self.fixture

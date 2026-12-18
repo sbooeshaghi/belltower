@@ -1,11 +1,146 @@
+import os
+import sqlite3
+import subprocess
+import sys
 import tempfile
-from unittest.mock import patch
+from unittest.mock import mock_open, patch
 import unittest
 from pathlib import Path
-from store import Store
+from store import Store, _on_nfs, read_journal
 
 
 class AccessTests(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("BT_NFS_TEST_DIR"), "requires a writable NFS mount")
+    def test_nfs_access_journal(self):
+        with tempfile.TemporaryDirectory(dir=os.environ["BT_NFS_TEST_DIR"]) as directory:
+            path = Path(directory) / "access.sqlite"
+            self.assertTrue(_on_nfs(directory), "BT_NFS_TEST_DIR must be on NFS")
+
+            def reopen():
+                store = Store(path)
+                with store.connect() as db:
+                    self.assertTrue(Path(str(path) + ".node").is_symlink())
+                    self.assertEqual(db.execute("PRAGMA journal_mode").fetchone()[0], "delete")
+                    self.assertEqual(db.execute("PRAGMA synchronous").fetchone()[0], 2)
+                    self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+                    self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+                self.assertFalse(Path(str(path) + ".node").is_symlink())
+                return store
+
+            store = reopen()
+            cookie = store.login("owner", "Owner")
+            store.login("member", "Member")
+            space = store.create("owner", "Study")
+            store.redeem(store.invite(space, "owner"), "member")
+            store.register_chat(space, "private", "owner", [])
+            with store.connect() as db:
+                self.assertEqual(db.execute("PRAGMA journal_mode=WAL").fetchone()[0], "wal")
+                db.execute("UPDATE accounts SET name='Recorded in WAL' WHERE subject='owner'")
+
+            store = reopen()
+            store.register_chat(space, "shared", "owner", None)
+            store = reopen()
+            self.assertEqual(store.account(cookie)["name"], "Recorded in WAL")
+            self.assertEqual(store.visible(space, "owner"), {"private", "shared"})
+            self.assertEqual(store.visible(space, "member"), {"shared"})
+
+    def test_nfs_transition_waits_for_exclusive_access_and_preserves_permissions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "access study α.sqlite"
+            store = Store(path)
+            store.login("owner", "Owner")
+            store.login("member", "Member")
+            space = store.create("owner", "Study")
+            store.redeem(store.invite(space, "owner"), "member")
+            store.register_chat(space, "private", "owner", [])
+            with patch("store._on_nfs", return_value=True), patch("store._boot_owner", return_value="bt-boot-a"):
+                with self.assertRaisesRegex(OSError, "Start the controller"):
+                    with read_journal(path):
+                        self.fail("projection opened a dormant WAL")
+                self.assertFalse(Path(str(path) + "-shm").exists())
+                self.assertFalse(Path(str(path) + "-wal").exists())
+                with store.connect() as active:
+                    self.assertEqual(active.execute("PRAGMA journal_mode").fetchone()[0], "wal")
+                    with self.assertRaisesRegex(sqlite3.OperationalError, "Close other database users"):
+                        Store(path)
+                    self.assertEqual(active.execute("PRAGMA journal_mode").fetchone()[0], "wal")
+                shared = Store(path)
+                for _ in range(2):
+                    with shared.connect() as db:
+                        self.assertEqual(db.execute("PRAGMA journal_mode").fetchone()[0], "delete")
+                        self.assertEqual(db.execute("PRAGMA synchronous").fetchone()[0], 2)
+                        self.assertEqual(db.execute("PRAGMA foreign_keys").fetchone()[0], 1)
+                shared.register_chat(space, "all", "owner", None)
+                reopened = Store(path)
+                self.assertEqual(reopened.visible(space, "owner"), {"private", "all"})
+                self.assertEqual(reopened.visible(space, "member"), {"all"})
+
+    def test_access_busy_keeps_sqlite_error_code_for_gateway(self):
+        with tempfile.TemporaryDirectory() as directory, patch("store._on_nfs", return_value=True), patch(
+            "store._boot_owner", return_value="bt-boot-a"
+        ):
+            store = Store(Path(directory) / "access.sqlite")
+            connect = sqlite3.connect
+            with store.connect() as writer:
+                writer.execute("BEGIN EXCLUSIVE")
+                with patch("store.sqlite3.connect", side_effect=lambda path, timeout: connect(path, timeout=0)):
+                    with self.assertRaises(sqlite3.OperationalError) as busy:
+                        store.shared("anything")
+                self.assertEqual(busy.exception.sqlite_errorcode, sqlite3.SQLITE_BUSY)
+
+    def test_nfs_boot_claim_covers_readers_and_survives_a_crashed_writer(self):
+        with tempfile.TemporaryDirectory() as directory, patch("store._on_nfs", return_value=True):
+            path = Path(directory) / "access.sqlite"
+            link = Path(str(path) + ".node")
+            dev = path.parent.stat().st_dev
+            device = f"{os.major(dev)}:{os.minor(dev)}"
+            # A controller exit without unwinding leaves a claim and committed data.
+            subprocess.run([sys.executable, "-B", "-c", """
+import os, sys, store
+store._on_nfs = lambda path: True
+store._boot_owner = lambda: "bt-boot-a"
+access = store.Store(sys.argv[1])
+with access.connect() as db:
+    db.execute("INSERT INTO accounts VALUES ('owner', 'Ada')")
+    db.commit()
+    os._exit(0)
+""", str(path)], check=True, cwd=Path(__file__).parent)
+            self.assertEqual(os.readlink(link), f"bt-boot-a-{device}")
+
+            def reject_other_node():
+                with patch("store._boot_owner", return_value="bt-boot-b"):
+                    with self.assertRaisesRegex(OSError, "different node"):
+                        Store(path)
+                    with self.assertRaisesRegex(OSError, "different node"):
+                        with read_journal(path):
+                            self.fail("foreign reader reached SQLite")
+                self.assertEqual(os.readlink(link), f"bt-boot-a-{device}")
+
+            reject_other_node()
+            with patch("store._boot_owner", return_value="bt-boot-a"):
+                with read_journal(path) as reader:
+                    Store(path).login("member", "Ben")
+                    with patch("store.os.minor", return_value=os.minor(dev) + 1):
+                        with self.assertRaisesRegex(OSError, "different node, boot or mount"):
+                            Store(path)
+                    reject_other_node()
+                    self.assertEqual(reader.execute("SELECT count(*) FROM accounts").fetchone()[0], 2)
+            self.assertFalse(link.is_symlink())
+            with patch("store._boot_owner", return_value="bt-boot-b"):
+                with Store(path).connect() as db:
+                    self.assertEqual(os.readlink(link), f"bt-boot-b-{device}")
+                    self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+            self.assertFalse(link.is_symlink())
+
+    def test_nfs_mount_with_local_locks_still_requires_a_node_claim(self):
+        with tempfile.TemporaryDirectory() as directory, patch("store.sys.platform", "linux"):
+            dev = os.stat(directory).st_dev
+            device = f"{os.major(dev)}:{os.minor(dev)}".encode()
+            mounts = (b"1 0 0:0 / / rw - ext4 local rw\n"
+                      b"2 0 " + device + b" / /home\\040path rw shared:2 - nfs server:/home rw,hard,nolock,local_lock=all")
+            with patch("builtins.open", mock_open(read_data=mounts)):
+                self.assertTrue(_on_nfs(directory))
+
     def test_chat_invitation_cannot_broaden_or_outlive_its_target(self):
         with tempfile.TemporaryDirectory() as directory:
             store = Store(Path(directory) / "host.db")

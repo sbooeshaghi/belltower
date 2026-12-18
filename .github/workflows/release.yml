@@ -189,7 +189,7 @@ jobs:
         if: runner.os == 'Linux'
         run: deploy/desktop/build-runtime "$RUNNER_TEMP/runtime"
 
-      - name: Package Unix artifact
+      - name: Package Unix artifact and verify Linux worker
         if: runner.os != 'Windows'
         shell: bash
         run: |

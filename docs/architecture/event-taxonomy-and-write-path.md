@@ -215,9 +215,9 @@ The control-plane rule is now explicit:
 - live streaming appends are atomic per delta: the raw provider chunk row,
   its `raw_chunk.persisted` event, and the `completion.chunk` event commit in
   one transaction (`append_live_completion_chunk`) and broadcast after commit
-  in seq order. The store runs WAL with `synchronous=NORMAL`, so commits do
-  not fsync individually; durability checkpoints amortize while the log stays
-  crash-consistent. Broadcast-after-commit is the invariant that keeps the
+  in seq order. Local stores use WAL with `synchronous=NORMAL`. NFS stores use
+  a rollback journal with full synchronization and [single-node ownership](#nfs-journal-ownership).
+  Broadcast-after-commit is the invariant that keeps the
   event log canonical — no client may observe an event that is not in the log
 - queued follow-up input is canonical runtime state, not a server-local queue
 - cancellation is a durable, branch-addressed request that stays pending until runtime clears it
@@ -457,3 +457,35 @@ Native HTTP transport and failed-call semantics are specified in the
 One invocation begins at a committed `ToolCallRequested`. Its event UUID is the durable identity. A provider's call ID belongs to its conversation protocol and may recur. The writer binds approvals, continuation starts and outcomes to the request while holding the same transaction as the append. The decision sequence separately guards stale user actions. A proposed sibling that never ran has no execution request.
 
 SQLite projects requests and approvals by request UUID. A resumed turn takes ownership of the unfinished request on the original branch. Startup and worker failure read the active turn and its indexed open requests, excluding events inherited across a workspace fork. Unknown outcomes get evidence and no automatic replay. A portable or earlier journal keeps its original bytes. Projection rebuilds can use unambiguous branch-local event order for older events without explicit references.
+
+## NFS journal ownership
+
+On Linux and macOS, Belltower detects NFS at the database file. Local files
+keep their WAL path. On NFS the controller asks SQLite to checkpoint any
+existing WAL and switch to `DELETE`, verifies the returned mode, and sets
+`synchronous=FULL`. The gateway applies the same policy to the access
+database. A dormant directory reader refuses a WAL header until its
+controller has completed recovery. A signed-in listing with a previous WAL
+requests that controller once. Direct messages use the fileless controller
+so opening the sidebar can recover their activity independently. Invitation
+previews omit the title until recovery. A foreign ownership claim or unknown
+header never triggers the WAL conversion path.
+
+For each NFS database the Rust store and Python gateway claim the adjacent
+`<database>.node` symlink atomically. The target records the kernel boot UUID
+and filesystem device numbers. A short gate serializes local attach and
+detach. Each open user holds a shared lock on `.node.users`. The last user
+releases the claim on clean close. This permits one node and mount at a time
+on installations with local-only locks. It requires working same-node
+locking, atomic symlink creation and reliable storage synchronization.
+External tools and older binaries can bypass the protocol. Stop them before
+opening a journal. Do not use hard-link aliases for database files.
+
+An interrupted job can leave a claim behind. Reopening on the same boot and
+mount can recover it. For a different node, boot or mount, first stop and
+verify the absence of all readers and writers across the cluster. Preserve
+the database and all sidecars together in a backup. Only then may an operator
+clear the specific stale `<database>.node` symlink identified by the error.
+Keep the lock files, WAL, shared memory and rollback journals in place.
+Let SQLite recover on the next controller start. If ownership is uncertain,
+leave the claim in place.

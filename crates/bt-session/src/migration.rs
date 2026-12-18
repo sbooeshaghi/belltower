@@ -500,16 +500,29 @@ fn create_schema(connection: &Connection) -> rusqlite::Result<()> {
 }
 
 pub fn apply_migrations(connection: &Connection) -> rusqlite::Result<()> {
+    if journal::on_nfs(connection)? {
+        return Err(journal::failure(
+            "open an NFS journal through SqliteSessionStore to retain its node claim",
+        ));
+    }
+    migrate_claimed(connection, None)
+}
+
+mod claim;
+mod journal;
+pub(crate) use claim::NodeClaim;
+
+pub(crate) fn migrate_claimed(
+    connection: &Connection,
+    claim: Option<&NodeClaim>,
+) -> rusqlite::Result<()> {
+    let nfs = claim.is_some();
+    migrate(connection, nfs).map_err(|error| journal::open_error(error, nfs))
+}
+
+fn migrate(connection: &Connection, nfs: bool) -> rusqlite::Result<()> {
     let rebuild = validate_journal(connection)?;
-    // WAL + synchronous=NORMAL: with WAL, NORMAL fsyncs at checkpoints
-    // instead of every commit while remaining crash-consistent (a power loss
-    // can lose the tail of the WAL but never corrupts the database). The
-    // event log stays canonical: events are broadcast only after commit.
-    // FULL was measured at ~1 fsync per streamed delta transaction, which
-    // serialized every session on the store mutex.
-    connection.execute_batch(
-        "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;",
-    )?;
+    journal::configure(connection, nfs)?;
     // An interrupted first open must never leave a partial layout.
     let tx =
         rusqlite::Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;

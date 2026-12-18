@@ -4,11 +4,7 @@ use super::*;
 
 impl BelltowerRuntime {
     pub(super) fn record_workspace(&self, event: &mut EventEnvelope) {
-        let target = match self.workspace.container_id() {
-            Some(id) => serde_json::json!({"backend":"docker","container_id":id}),
-            None if self.workspace.model_only() => serde_json::json!({"backend":"model-only"}),
-            None => serde_json::json!({"backend":"local"}),
-        };
+        let target = self.workspace.trace_target();
         event
             .attributes
             .insert("belltower.workspace".into(), target);

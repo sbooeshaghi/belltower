@@ -6,6 +6,9 @@ state=$(mktemp -d)
 ./belltower --version
 ./bt-tui --help >/dev/null
 ./bt-record --help >/dev/null
+# The worker rejects an invocation that lacks its workspace argument.
+if ./belltower-host/worker/bt-workspace >"$state/worker.log" 2>&1; then exit 1; fi
+grep -Fq 'expected --project . in the selected workspace folder' "$state/worker.log"
 export BT_HOST_STATE="${BT_HOST_STATE:-$state/host}" BELLTOWER_CONFIG_DIR="${BELLTOWER_CONFIG_DIR:-$state/config}"
 export BT_SERVER_BIN="$PWD/bt-server" BELLTOWER_ACCOUNT_DIR="$state/account"
 if ./belltower service start >"$state/start.log" 2>&1; then exit 1; fi

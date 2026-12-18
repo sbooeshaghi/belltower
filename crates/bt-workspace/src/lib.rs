@@ -20,6 +20,10 @@ mod download;
 mod file_download;
 mod files;
 mod internet;
+#[cfg(target_os = "linux")]
+mod managed;
+#[cfg(target_os = "linux")]
+pub use managed::Managed;
 mod storage;
 mod terminal;
 pub use file_download::write_download;
@@ -40,7 +44,7 @@ pub fn container_project(root: &Utf8Path) -> std::io::Result<Utf8PathBuf> {
     let invalid_project = || {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            "Choose /workspace or an existing folder under /workspace in the container.",
+            "Choose a folder inside the selected isolated folder.",
         )
     };
     let relative = root
@@ -126,8 +130,15 @@ impl Engine {
 }
 
 #[derive(Clone)]
+enum Launcher {
+    Engine(Option<Engine>),
+    #[cfg(target_os = "linux")]
+    Managed(Arc<Managed>),
+}
+
+#[derive(Clone)]
 pub struct Container {
-    engine: Option<Engine>,
+    launcher: Launcher,
     id: String,
     offline: bool,
     internet: Option<Arc<internet::Internet>>,
@@ -166,7 +177,7 @@ impl Workspace {
     fn unavailable() -> std::io::Error {
         std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
-            "This chat has no file or tool access. Start Docker and open a sandbox to work with files.",
+            "This chat has no file or tool access. Choose an isolated folder on an available host to work with files.",
         )
     }
     pub async fn create_chat_folder(
@@ -265,7 +276,7 @@ impl Workspace {
             None
         };
         let container = Container {
-            engine,
+            launcher: Launcher::Engine(engine),
             id: id.to_owned(),
             offline,
             internet,
@@ -288,6 +299,19 @@ impl Workspace {
 
     pub fn shell_proxy(&self) -> bool {
         matches!(self, Self::Container(c) if c.connected())
+    }
+
+    /// Record execution identity, independently of the user-visible host and folder.
+    pub fn trace_target(&self) -> Value {
+        match self {
+            Self::Local => serde_json::json!({"backend":"local"}),
+            Self::ModelOnly => serde_json::json!({"backend":"model-only"}),
+            Self::Container(c) => match &c.launcher {
+                Launcher::Engine(_) => serde_json::json!({"backend":"docker","container_id":c.id}),
+                #[cfg(target_os = "linux")]
+                Launcher::Managed(job) => job.trace_target(&c.id),
+            },
+        }
     }
 
     pub fn container_id(&self) -> Option<&str> {
@@ -445,33 +469,57 @@ impl Container {
         write: Option<WriteAccess>,
     ) -> std::io::Result<Command> {
         let root = container_project(root)?;
-        let mut command = Engine::docker(self.engine.as_ref());
-        command.args(["exec", "-i", "--workdir", CONTAINER_ROOT]);
-        if matches!(write, Some(WriteAccess::Command | WriteAccess::Terminal))
-            && let Some(internet) = self.internet.as_ref().filter(|i| i.active())
-        {
-            internet.configure(&mut command);
-        }
-        command.arg(&self.id);
+        let (mut command, python, worker, physical_root) = match &self.launcher {
+            Launcher::Engine(engine) => {
+                let mut command = Engine::docker(engine.as_ref());
+                command.args(["exec", "-i", "--workdir", CONTAINER_ROOT]);
+                if matches!(write, Some(WriteAccess::Command | WriteAccess::Terminal))
+                    && let Some(internet) = self.internet.as_ref().filter(|i| i.active())
+                {
+                    internet.configure(&mut command);
+                }
+                command.arg(&self.id);
+                (
+                    command,
+                    PYTHON,
+                    std::path::Path::new(WORKER),
+                    std::path::Path::new(CONTAINER_ROOT),
+                )
+            }
+            #[cfg(target_os = "linux")]
+            Launcher::Managed(job) => (
+                job.command()?,
+                "/usr/bin/python3",
+                job.worker(),
+                job.root.as_path(),
+            ),
+        };
         if let Some(access) = write {
-            self.storage.guard(&mut command, access)?;
+            self.storage.guard(&mut command, python, access)?;
         }
         if root != CONTAINER_ROOT {
             command.args([
-                PYTHON,
+                python,
                 "-I",
+                "-S",
                 "-c",
                 include_str!("project_dir.py"),
                 root.strip_prefix(CONTAINER_ROOT)
                     .expect("validated project")
                     .as_str(),
-                program,
             ]);
-        } else {
-            command.arg(program);
         }
-        if program == WORKER {
-            command.args(["--project", "."]);
+        match program {
+            WORKER => {
+                command.arg(worker).args(["--project", "."]);
+                if physical_root != std::path::Path::new(CONTAINER_ROOT) {
+                    command.arg("--root").arg(physical_root);
+                }
+            }
+            PYTHON => {
+                command.arg(python);
+            }
+            _ => return Err(std::io::ErrorKind::Unsupported.into()),
         }
         Ok(command)
     }
@@ -688,7 +736,7 @@ mod tests {
             let tool = ContainerTool {
                 inner: Arc::new(bt_tools::ShellTool::default()),
                 container: Container {
-                    engine: None,
+                    launcher: Launcher::Engine(None),
                     id: "a".repeat(64),
                     offline,
                     internet: None,

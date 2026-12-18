@@ -4,9 +4,12 @@ import hashlib
 import os
 import secrets
 import sqlite3
+import subprocess
+import sys
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import closing, contextmanager, nullcontext
+from pathlib import Path
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS signin_issuer (
@@ -102,23 +105,143 @@ def digest(secret):
     return hashlib.sha256(secret.encode()).hexdigest()
 
 
+def _on_nfs(path):
+    """Inspect the database or, before creation, its resolved parent."""
+    if sys.platform == "darwin":
+        # macOS df returns 1 without a diagnostic for a nonmatching type.
+        result = subprocess.run(
+            ["/bin/df", "-T", "nfs", os.path.realpath(path)], capture_output=True
+        )
+        if result.returncode not in (0, 1) or result.stderr:
+            raise OSError(f"cannot verify the filesystem for {path}")
+        return result.returncode == 0
+    if sys.platform != "linux":
+        return False
+
+    # Device numbers follow links and bind mounts without parsing escaped paths.
+    dev = os.stat(path).st_dev
+    device = f"{os.major(dev)}:{os.minor(dev)}".encode()
+    with open("/proc/self/mountinfo", "rb") as mounts:
+        for line in mounts:
+            mount, _, fs = line.partition(b" - ")
+            if mount.split()[2] != device:
+                continue
+            return fs.split()[0] in (b"nfs", b"nfs4")
+    # Some filesystems (e.g. Btrfs subvolumes) have synthetic device IDs.
+    # Never assume such a mismatch means that WAL is safe.
+    stat = "/usr/bin/stat" if os.path.exists("/usr/bin/stat") else "/bin/stat"
+    magic = subprocess.check_output([stat, "-f", "-c", "%t", os.path.realpath(path)])
+    return int(magic, 16) == 0x6969
+
+
+def _boot_owner():
+    if sys.platform == "linux":
+        value = Path("/proc/sys/kernel/random/boot_id").read_text()
+    else:
+        value = subprocess.check_output(["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"], text=True)
+    return "bt-boot-" + str(uuid.UUID(value.strip()))
+
+
+@contextmanager
+def _node_claim(path):
+    """Match bt-session's NFS claim, including on mounts with local-only locks."""
+    import fcntl
+
+    # Local-only locks can be independent across mounts on the same boot.
+    dev = os.stat(path if path.exists() else path.parent).st_dev
+    owner = f"{_boot_owner()}-{os.major(dev)}:{os.minor(dev)}"
+    link = Path(str(path) + ".node")
+
+    def lock_file(suffix):
+        fd = os.open(str(link) + suffix, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        return os.fdopen(fd, "r+b")
+
+    with lock_file(".gate") as gate, lock_file(".users") as users:
+        fcntl.flock(gate, fcntl.LOCK_EX)
+        fcntl.flock(users, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        try:
+            link.symlink_to(owner)
+        except FileExistsError:
+            if os.readlink(link) != owner:
+                raise OSError(
+                    f"{link} belongs to a different node, boot or mount. Stop all database users "
+                    "there before manually clearing this claim."
+                ) from None
+        fcntl.flock(gate, fcntl.LOCK_UN)
+        try:
+            yield
+        finally:
+            # Only the last local user may release the node's claim.
+            fcntl.flock(gate, fcntl.LOCK_EX)
+            fcntl.flock(users, fcntl.LOCK_UN)
+            try:
+                fcntl.flock(users, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pass
+            else:
+                if os.readlink(link) == owner:
+                    link.unlink()
+
+
+class JournalNeedsRecovery(OSError):
+    """Only the controller can convert a stopped WAL journal on NFS."""
+
+
+@contextmanager
+def read_journal(path):
+    path = path.resolve()
+    nfs = _on_nfs(path)
+    with _node_claim(path) if nfs else nullcontext():
+        if nfs:
+            # Even PRAGMA journal_mode can create WAL sidecars on a read-only
+            # connection. Inspect SQLite's two format bytes in another process:
+            # closing a raw descriptor here would release our other SQLite locks.
+            head = "/usr/bin/head" if os.path.exists("/usr/bin/head") else "/bin/head"
+            result = subprocess.run([head, "-c", "20", path], capture_output=True)
+            if result.returncode:
+                raise OSError("Cannot inspect the NFS journal header.")
+            if result.stdout[18:20] == b"\x02\x02":
+                raise JournalNeedsRecovery("Start the controller to recover this NFS journal before reading it.")
+            if result.stdout and result.stdout[18:20] != b"\x01\x01":
+                raise OSError("Cannot read the NFS journal format.")
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+            yield db
+
+
 class Store:
     def __init__(self, path):
-        self.path = path
-        with self.connect() as db:
-            db.execute("PRAGMA journal_mode=WAL")
-            db.executescript(SCHEMA)
+        self.path = Path(path).resolve()
+        nfs = _on_nfs(self.path if self.path.exists() else self.path.parent)
+        self._mode = "delete" if nfs else "wal"
+        with self.connect(initialize=True) as db:
+            # Require a writer lock even when the schema is already current.
+            db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA + "\nCOMMIT;")
 
     @contextmanager
-    def connect(self):
-        db = sqlite3.connect(self.path, timeout=10)
-        db.row_factory = sqlite3.Row
-        db.execute("PRAGMA foreign_keys=ON")
-        try:
-            with db:
-                yield db
-        finally:
-            db.close()
+    def connect(self, *, initialize=False):
+        claim = _node_claim(self.path) if self._mode == "delete" else nullcontext()
+        with claim, closing(sqlite3.connect(self.path, timeout=10)) as db, db:
+            db.row_factory = sqlite3.Row
+            pragma = "PRAGMA journal_mode"
+            if initialize:
+                pragma += "=" + self._mode
+            try:
+                # SQLite can return the old mode without raising an exception.
+                actual = db.execute(pragma).fetchone()[0]
+                if actual != self._mode:
+                    raise OSError(f"SQLite kept journal mode {actual} instead of {self._mode}. "
+                                  "Close other database users and restart the host.")
+                if self._mode == "delete":
+                    db.execute("PRAGMA synchronous=FULL")
+                db.execute("PRAGMA foreign_keys=ON")
+            except sqlite3.OperationalError as exc:
+                if not initialize:
+                    raise  # The gateway uses sqlite_errorcode to report temporary failures.
+                raise sqlite3.OperationalError(
+                    f"Cannot open the access database in {self._mode} mode: {exc}. "
+                    "Close other database users and verify filesystem locking and write access."
+                ) from exc
+            yield db
 
     def bind_issuer(self, issuer):
         """Separate sandbox and production identities even when their iDs match."""
