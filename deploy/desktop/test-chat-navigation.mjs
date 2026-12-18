@@ -31,6 +31,7 @@ const sessions = {
 const file = (route, space) => route === clone ? 'clone.csv' : space === first ? 'plate.csv' : 'coefficients.txt';
 const plate = 'well,condition,count\nA01,Control,12\nA02,Control,14\nB01,Treated,19\nB02,Treated,23\n';
 const audiences = new Map(), posts = [], roots = [], errors = [], invitations = [];
+let mixedHistory = false;
 let subject = owner, failFirstPost = true, chatGuest = false, personalMember = false;
 const guestRequests = new Set(), invitedChats = new Set([labChat]);
 const keyTarget = {kind:'model',id:'openrouter',provider:'openrouter',endpoint:'https://openrouter.ai/api/v1'};
@@ -104,7 +105,7 @@ try {
     if (path === '/api/workspace') {
       const space = url.searchParams.get('space') || first;
       if (space === first && route === host) members.push({subject:'alice',name:'Alice'});
-      return json({live:true,host_folders:spaces.find(s => s.id === space)?.host_folders,sandbox:chatGuest || personalMember,project_root:'/workspace',hosted:{
+      return json({live:true,host_folders:spaces.find(s => s.id === space)?.host_folders,sandbox:mixedHistory || chatGuest || personalMember,project_root:'/workspace',hosted:{
         manage_storage:subject===owner && !chatGuest && !textOnly,
         space, host_name:chatGuest ? 'Atlas' : undefined, host_owner:chatGuest ? {subject:owner,name:'Sina'} : undefined, chat_only:chatGuest, text_only:textOnly || chatGuest || personalMember, project_folders:!textOnly && !chatGuest && !personalMember, reasoning_levels:true, connection_id:"openrouter", spaces:spaces.filter(s => sessions[route][s.id] && (!chatGuest || s.id === first)).map(s => ({...s,chat_only:chatGuest,owner_name:chatGuest ? 'Folder creator' : 'Sina'})), account:{subject,name:subject === owner ? 'Sina Test' : 'Lior Test',can_manage_provider_keys:subject===owner}, members:chatGuest ? [] : members,
       }});
@@ -1691,9 +1692,21 @@ try {
     assert.equal(await page.locator('#chat-folder').isVisible(),false);
   }
 
+  async function checkInviteScope(files) {
+    await page.locator('#participants').click();
+    await page.locator('#invite-members').click();
+    const dialog = page.locator('#spaces-dialog');
+    await dialog.waitFor();
+    if (files) assert.match(await dialog.textContent(), /download files.*@agent/);
+    else assert.match(await dialog.textContent(), /read and send messages in this chat/);
+    await dialog.getByRole('button',{name:'Close'}).click();
+  }
+  mixedHistory = true;
   await checkRetainedChat(false);
+  await checkInviteScope(false);
   await page.locator('#chats .chat-item').getByText('Lab notes',{exact:true}).click();
   await waitForReply(host,first,labChat);
+  await checkInviteScope(true);
   await page.locator('#new-tab').click();
   await fileStart.waitFor();
   await terminalStart.waitFor();
@@ -1721,6 +1734,7 @@ try {
   await page.locator('#new-tab').click();
   sessions[host][first].pop();
   invitedChats.delete(retained.session_id);
+  mixedHistory = false;
   chatGuest = false;
   subject = owner;
 

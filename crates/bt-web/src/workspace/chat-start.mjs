@@ -532,7 +532,7 @@ export function newChatComposer({hosted, personal, modelOnly=false, hostFolders=
       chooseAudience(hosted.members.map(person => person.subject).filter(id => id !== hosted.account.subject),
         apply, name, {readers, apply:'Apply',anchor:audience,peopleOnly:textOnly ? undefined : peopleOnly,
           invite:workspaceActions.invite && ((value,human) => workspaceActions.invite({
-            title:'a new chat', draft:true, agent:!human && !textOnly, async resolve(title) {
+            title:'a new chat', draft:true, guestFiles:sandbox, agent:!human && !textOnly, async resolve(title) {
               apply(value,human);
               busy = true; update();
               try {

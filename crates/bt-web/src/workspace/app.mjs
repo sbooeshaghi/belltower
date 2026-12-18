@@ -930,7 +930,6 @@ async function start() {
     const accountClient = liveClient(null, () => location.reload(), '', hosted?.account.subject);
     const owner = !current.host_folders && current.owner === hosted.account.subject;
     workspaceActions = bindSpaces(current, () => hosted.spaces, name => accountClient.json('/api/spaces', {name}), {
-      guestFiles:mode.sandbox,
       invite:owner && !hosted.device && !localDesign && (id => accountClient.json('/api/spaces/'+current.id+'/chats/'+id+'/invite', {})),
       deviceShare:owner && hosted.device && ((action, body) =>
         accountClient.json('/device/spaces/'+current.id+'/'+action, body)),
@@ -2206,7 +2205,7 @@ async function start() {
   $('invite-members').onclick = () => {
     $('task-people').open = false;
     const id = activeChat;
-    if (id) workspaceActions?.invite?.({title:chatTitle(id), agent:!peopleOnly(), resolve:() => id});
+    if (id) workspaceActions?.invite?.({title:chatTitle(id), agent:!peopleOnly(), guestFiles:mode.sandbox && !chatOnly(), resolve:() => id});
   };
   $('dm-members').onclick = event => {
     const ids = [...new Set([state.name,directContact].filter(Boolean))];

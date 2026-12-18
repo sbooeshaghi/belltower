@@ -28,7 +28,7 @@ export function previewSpaces(recording) {
   }};
 }
 
-export function bindSpaces(current, available, createSpace, {defaultId, invite, remove, rename, deviceShare, guestFiles} = {}) {
+export function bindSpaces(current, available, createSpace, {defaultId, invite, remove, rename, deviceShare} = {}) {
   const dialog = $('spaces-dialog'), form = $('space-form'), list = $('space-list'), input = $('space-name');
   const actions = $('folder-actions');
   let editing = false;
@@ -115,7 +115,7 @@ export function bindSpaces(current, available, createSpace, {defaultId, invite, 
       link.select();
     } catch (error) { list.replaceChildren(element('p',error.message)); }
   };
-  function reviewInvite({title, resolve, draft = false, agent}) {
+  function reviewInvite({title, resolve, draft = false, agent, guestFiles}) {
     const access = guestFiles
       ? 'One guest can join this chat and download files from its folder.' + (agent ? ' They can ask @agent to run tools.' : '')
       : 'One guest can read and send messages in this chat.';
