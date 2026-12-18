@@ -1,5 +1,7 @@
 # Belltower
 
+<a href="crates/bt-web/src/workspace/sather/Sather.svg"><img src="crates/bt-web/src/workspace/sather/Sather-128.svg" width="128" height="128" alt="Sather Tower, the Belltower mark"></a>
+
 Run a scientific task in a chat, [invite a collaborator](docs/collaboration.md), and inspect the evidence behind the result. Choose your own model and work on your Mac or a remote host. OpenSci connects people to that host. The host runs tools and keeps the journal.
 
 Belltower is an open-source Rust harness built around a **session trace**. It records who asked for what, which model answered, the reasoning it disclosed, and the tools it ran. That history powers live chat, offline review, and evaluations. Each agent chat has a working folder on its host. Direct messages need neither a folder nor a model. Export the recorded activity from a chat and its subagents together as one `.bttrace`.
@@ -79,4 +81,4 @@ Run `belltower` on Linux and sign in with ORCID. Use `/setup` for providers, `/h
 
 For a team site with its own domain and ORCID client, use the reference host installer. [Own-domain installation](deploy/reference-host/README.md)
 
-[Install and terminal usage](docs/install.md) · [Documentation](docs/README.md) · [MIT license](LICENSE)
+[Install and terminal usage](docs/install.md) · [Documentation](docs/README.md) · [MIT license](LICENSE) · [Light recording and license](deploy/desktop/macos/Sather/NOTICE.md)

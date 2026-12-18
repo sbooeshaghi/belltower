@@ -126,19 +126,6 @@ a { color: inherit; }
   font-weight: 750;
   letter-spacing: -.02em;
 }
-.brand-mark {
-  position: relative;
-  display: grid;
-  width: 27px;
-  height: 27px;
-  place-items: center;
-  border-radius: 7px;
-  border: 0;
-  background: var(--brand);
-  color: #fff;
-  font-weight: 650;
-  font-size: 14px;
-}
 .new-chat, .sidebar-item, .icon-control {
   border: 1px solid transparent;
   border-radius: 7px;
@@ -878,8 +865,6 @@ dialog pre {
   box-shadow: 0 6px 24px #0002;
 }
 .roster h2 { font-size: 12px; padding: 0 8px; margin: 4px 0 6px; }
-.brand-mark::before { content: ""; position: absolute; inset: -6px; }
-.brand-mark:hover { box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand) 18%, transparent); }
 .details-header { padding: 0 5px; gap: 4px; background: var(--canvas); }
 #file-tabs { display: flex; flex: 1; min-width: 0; gap: 3px; overflow-x: auto; padding: 3px; scrollbar-width: thin; }
 #file-tabs button {
@@ -1007,6 +992,7 @@ dialog pre {
 
 
 .hosting-entry { max-width: 28rem; margin: 18vh auto; padding: 1.5rem; }
+.hosting-entry img[data-sather-clock] { display: block; margin-bottom: .8rem; }
 .hosting-entry h1 { margin: .5rem 0; font-size: 1.6rem; letter-spacing: -.03em; }
 .hosting-entry p { line-height: 1.5; }
 .invitation-home { color: var(--ink); text-decoration: none; font-weight: 650; }

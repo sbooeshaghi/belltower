@@ -87,6 +87,16 @@ class HostedCase(unittest.IsolatedAsyncioTestCase):
 
 
 class HostedTests(HostedCase):
+    async def test_sign_in_and_trace_viewer_use_shared_sather_assets(self):
+        sign_in = await self.client.get("/workspace")
+        self.assertIn('src="/workspace/sather/clock.mjs"', await sign_in.text())
+        for prefix in ("/workspace/sather/", "/viewer/sather/"):
+            for name, mime in (("Sather-16.svg", "image/svg+xml"), ("clock.mjs", "text/javascript")):
+                response = await self.client.get(prefix + name)
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.content_type, mime)
+            self.assertEqual((await self.client.get(prefix + "unknown.svg")).status, 404)
+
     async def test_only_host_owner_controls_storage_even_in_another_members_folder(self):
         def sign_in(subject):
             return {"Cookie": COOKIE + "=" + self.store.login(subject, subject),
@@ -211,6 +221,16 @@ class HostedTests(HostedCase):
         self.provider_routes["POST", f"/sessions/{root}/chat"] = message
         self.provider_routes["POST", f"/sessions/{root}/message"] = message
         with patch.object(self.app["workers"], "get", return_value=(self.issuer, "fixture")):
+            async def chats(request):
+                self.assertEqual(request.query["activity_for"], "Guest")
+                return web.json_response({"sessions": sessions, "incoming": {root:13, hidden:14},
+                                          "agent_replies": {root:13, hidden:14}})
+            self.provider_routes["GET", "/chats"] = chats
+            listing_response = await self.client.get(path+"chats?activity_for=Owner", headers=guest)
+            activity = await listing_response.json()
+            self.assertEqual(activity["incoming"], {root:13})
+            self.assertEqual(activity["agent_replies"], {root:13})
+
             async def listing(request):
                 return web.json_response({"entries":["sample.csv"], "more":False})
             async def preview_file(request):

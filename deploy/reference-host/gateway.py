@@ -61,7 +61,7 @@ def allows_session_operation(method, action, *, restricted, direct, archive, peo
 
 def page(title, body):
     return web.Response(
-        text=f"""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Belltower</title><link rel="stylesheet" href="/workspace.css"><main class="hosting-entry"><strong>Belltower</strong><h1>{html.escape(title)}</h1>{body}</main></html>""",
+        text=f"""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Belltower</title><link rel="stylesheet" href="/workspace.css"><link rel="icon" type="image/svg+xml" sizes="16x16" href="/workspace/sather/Sather-16.svg"><script type="module" src="/workspace/sather/clock.mjs"></script><main class="hosting-entry"><img src="/workspace/sather/Sather-64.svg" width="64" height="64" alt="" data-sather-clock><strong>Belltower</strong><h1>{html.escape(title)}</h1>{body}</main></html>""",
         content_type="text/html",
     )
 
@@ -625,6 +625,13 @@ async def logout(request):
     return result
 
 
+async def sather(request):
+    name = request.match_info["file"]
+    response = web.FileResponse(request.app["assets"] / "sather" / name)
+    response.content_type = "image/svg+xml" if name.endswith(".svg") else "text/javascript"
+    return response
+
+
 async def asset(request):
     name = request.match_info.get("file", "style.css")
     if not re.fullmatch(r"[A-Za-z0-9-]+\.(?:mjs|css)", name):
@@ -678,7 +685,7 @@ def directory_rows(sessions):
             for s in sessions]
 
 
-async def chat_listing(request, space, sessions, *, activity, incoming=None):
+async def chat_listing(request, space, sessions, *, activity, incoming=None, agent_replies=None):
     subject = identity(request)["subject"]
     store = request.app["store"]
     peers = store.direct_peers(space, subject) if activity else {}
@@ -731,6 +738,11 @@ async def chat_listing(request, space, sessions, *, activity, incoming=None):
                 result["direct_incoming"][peers[root]] = seq
         if incoming is not None:
             result["incoming"] = {root: seq for root, seq in incoming.items() if root in roots}
+            if agent_replies is not None:
+                result["agent_replies"] = {
+                    root: seq for root, seq in result["incoming"].items()
+                    if root not in humans and agent_replies.get(root) == seq
+                }
     return result
 
 
@@ -931,7 +943,8 @@ async def proxy_workspace(request):
         if directory:
             sessions = directory_rows(sessions)
         return web.json_response(await chat_listing(request, space, sessions, activity=directory or with_activity,
-                                                    incoming=listing.get("incoming")))
+                                                    incoming=listing.get("incoming"),
+                                                    agent_replies=listing.get("agent_replies")))
     args = {}
     if opening:
         if root is None:
@@ -1274,6 +1287,7 @@ def application(store, resources, *, origin, signin, initial_owner, connection, 
             web.get("/health", health),
             web.get("/workspace.css", asset),
             web.get("/workspace/{file}", asset),
+            web.get(r"/workspace/sather/{file:Sather(?:-128|-64|-48|-32|-16)?\.svg|clock\.mjs}", sather),
             web.get("/auth/start", login),
             web.get(CALLBACK, callback),
             web.post("/auth/logout", logout),
@@ -1294,6 +1308,7 @@ def application(store, resources, *, origin, signin, initial_owner, connection, 
             web.head("/viewer/api/task", viewer_upload),
             web.post("/viewer/api/task", viewer_upload),
             web.get("/viewer/{file}", viewer_asset),
+            web.get(r"/viewer/sather/{file:Sather(?:-128|-64|-48|-32|-16)?\.svg|clock\.mjs}", sather),
             web.get("/w/{space}/{tail:.*}", proxy),
             web.post("/w/{space}/{tail:.*}", proxy),
         ]

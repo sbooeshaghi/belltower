@@ -1194,17 +1194,19 @@ async fn list_chats(
             if let (Some(map), Some(p)) = (&mut activity, &query.activity_for) {
                 let more = other.runtime.chat_activity(p)?;
                 map.incoming.extend(more.incoming);
+                map.agent_replies.extend(more.agent_replies);
                 map.empty.extend(more.empty);
             }
         }
         sessions.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
     }
-    let (incoming, empty) = activity
-        .map(|a| (Some(a.incoming), a.empty))
+    let (incoming, agent_replies, empty) = activity
+        .map(|a| (Some(a.incoming), Some(a.agent_replies), a.empty))
         .unwrap_or_default();
     Ok(Json(ListSessionsResponse {
         sessions,
         incoming,
+        agent_replies,
         empty,
     }))
 }
@@ -1216,6 +1218,7 @@ async fn list_sessions(
     Ok(Json(ListSessionsResponse {
         sessions,
         incoming: None,
+        agent_replies: None,
         empty: vec![],
     }))
 }

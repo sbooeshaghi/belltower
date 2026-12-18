@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import test from 'node:test';
+import {runInNewContext} from 'node:vm';
 import {messageNotices} from '../src/workspace/notifications.mjs';
 import {workspaceStorageScope} from '../src/workspace/live.mjs';
 
@@ -53,7 +55,7 @@ test('existing history is quiet, later chat and DM heads mark only their convers
   assert.deepEqual(paints.at(-1), [[], null]);
   const latest = {incoming:{first:22, another:24}, direct_incoming:{B:25}};
   tab.update(latest, {key:'chat/first', through:22});
-  assert.deepEqual(paints.at(-1), [['chat/another','dm/B'], 'dm/B']);
+  assert.deepEqual(paints.at(-1), [['chat/another','dm/B'], {key:'dm/B', seq:25, source:'human'}]);
   const times = paints.length;
   tab.update(latest);
   assert.equal(paints.length, times);
@@ -65,6 +67,30 @@ test('existing history is quiet, later chat and DM heads mark only their convers
   assert.equal(tab.isUnread('dm/B'), false);
   tab.update({incoming:{first:22}, direct_incoming:{}});
   assert.deepEqual(paints.at(-1), [[], null]);
+});
+
+test('a quick first reply after a directory-only listing is distinct from old chats', () => {
+  const alerts = [];
+  const tab = messageNotices('host/', browserStorage(), (_, notice) => { if (notice) alerts.push(notice); }, 'dm/');
+  tab.update({direct_incoming:{}});
+  tab.created('new');
+  const heads = {new:3, old:22};
+  tab.update({incoming:heads, agent_replies:heads});
+  tab.update({incoming:heads, agent_replies:heads});
+  assert.deepEqual(alerts, [{key:'chat/new', seq:3, source:'agent'}]);
+  assert.equal(tab.isUnread('chat/old'), false);
+});
+
+test('a larger sequence in a different journal cannot mask a completion', () => {
+  const alerts = [];
+  const tab = messageNotices('scope/', browserStorage(), (unread, notice) => {
+    if (notice) alerts.push([unread.size, notice]);
+  });
+  tab.update({incoming:{}, direct_incoming:{}});
+  const list = {incoming:{peer:500, task:2, other:3}, agent_replies:{task:2, other:3}, direct_incoming:{B:800}};
+  tab.update(list);
+  tab.update(list);
+  assert.deepEqual(alerts, [[4, {key:'chat/task', seq:2, source:'agent'}]]);
 });
 
 test('read positions survive reload, sync across tabs and stay scoped to their account', () => {
@@ -92,4 +118,61 @@ test('without browser storage the current tab still tracks messages', () => {
   assert.ok(tab.isUnread('chat/main'));
   tab.read('chat/main',2);
   assert.equal(tab.isUnread('chat/main'), false);
+});
+
+test('only a new matching completion announces the agent, even after directory updates or replay', () => {
+  const notices = [];
+  const tab = messageNotices('local/', browserStorage(), (_, notice) => notices.push(notice));
+  tab.update({direct_incoming:{}});
+  const reply = seq => ({incoming:{task:seq}, agent_replies:{task:seq}});
+  tab.update(reply(4));
+  assert.equal(notices.at(-1), null);
+  tab.update({incoming:{other:5, task:6}, agent_replies:{task:6}});
+  const latest = notices.at(-1);
+  assert.deepEqual(latest, {key:'chat/task', seq:6, source:'agent'});
+  tab.read('chat/other', 5);
+  assert.equal(notices.at(-1), latest);
+  tab.update({incoming:{}});
+  tab.update(reply(4));
+  tab.update(reply(6));
+  assert.equal(notices.at(-1), null);
+  tab.update({incoming:{task:7}, agent_replies:{task:6}});
+  assert.deepEqual(notices.at(-1), {key:'chat/task', seq:7, source:'human'});
+  tab.dismiss();
+  tab.update(reply(8));
+  assert.deepEqual(notices.at(-1), {key:'chat/task', seq:8, source:'agent'});
+});
+
+test('Mac bridge sends only opaque targets, distinguishing replies and humans even while working', () => {
+  const code = readFileSync(new URL('../../../deploy/desktop/macos/message-notifications.js', import.meta.url), 'utf8');
+  const sent = [], notice = {dataset:{}, hidden:false};
+  let mutate, clicks = 0, next = 0;
+  const open = {click() { clicks++; }};
+  const window = {webkit:{messageHandlers:{messageNotification:{postMessage:value => sent.push(value)}}}};
+  runInNewContext(code, {
+    window, crypto:{randomUUID:() => 'id-' + ++next},
+    document:{
+      getElementById:id => id === 'message-notice' ? notice : open,
+      querySelector:() => ({}),
+      querySelectorAll:() => [{matches:() => true, closest:() => ({dataset:{humanCount:'1'}})}]
+    },
+    MutationObserver:class {
+      constructor(callback) { mutate = callback; }
+      observe(element) { assert.equal(element, open); }
+    }
+  });
+  mutate();
+  assert.deepEqual(sent, []);
+  notice.dataset.source = 'agent';
+  mutate();
+  window.openMessageNotification('id-1');
+  notice.dataset.source = 'human';
+  mutate();
+  window.openMessageNotification('id-1');
+  window.openMessageNotification('id-2');
+  notice.hidden = true;
+  mutate();
+  window.openMessageNotification('id-2');
+  assert.deepEqual(sent, ['agent:id-1', 'id-2', '']);
+  assert.equal(clicks, 2);
 });

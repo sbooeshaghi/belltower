@@ -262,6 +262,7 @@ fn guarded_router(host: String, extra: Router) -> Router {
 }
 fn assets() -> Router {
     Router::new()
+        .merge(bt_web::sather_router())
         .route(
             "/",
             get(|| async { content("text/html; charset=utf-8", include_str!("web/index.html")) }),

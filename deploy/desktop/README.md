@@ -22,7 +22,7 @@ On [GitHub Releases](https://github.com/sbooeshaghi/belltower/releases), use the
 
 **To return**, choose a chat or person in **Recent chats**. Conversations appear newest first across hosts. Choose **Group chats by host** to organize the same list. Press **⌘K** (**Ctrl+K** on Linux) to search by conversation, person or host. Duplicate names include their host. Profile, notifications and settings are below the chat list.
 
-**Message alerts.** Choose **Allow** when macOS asks about notifications. While Belltower is running in the background, a finished reply or an incoming message in a connected chat can trigger a **New message** alert. Click it to return to the conversation. Chat names and message text stay private. In the foreground, use the bell in the sidebar. Change alerts and sounds in **System Settings → Notifications → Belltower**.
+**Message alerts.** Choose **Allow** when macOS asks about notifications. When Belltower is in the background, a completed agent reply in a connected chat can trigger a **Task complete** alert with [Light](macos/Sather/NOTICE.md), a recording of the Berkeley carillon. A human reply triggers **New message**. The Dock clock shows local time. **Reduce Motion** keeps the bell still. Click it to return to the conversation. Chat names and message text stay private. In the foreground, use the bell in the sidebar. Change alerts and sounds in **System Settings → Notifications → Belltower**.
 
 The file browser’s **New tab** opens files, the terminal or the agent graph where available. The address shows the full path on the host. For guests it starts at the shared folder (`/`). Click a folder name to go there or its arrow to browse its contents. Long paths stay on one line. Use **…** to jump to any hidden folder. Click the filename or **Edit path** to type an absolute path or one relative to the current folder. Press Enter to open it or Escape to cancel. Choose **Expand file browser** for a full-window view and **Back to chat** to return.
 
@@ -56,6 +56,10 @@ The application checks its OpenSci session before loading local history. Sign-ou
 While you work locally, the app can prepare up to two pages on online hosts you own after verifying your identity. It prioritizes the last folder you visited on each host. Opening a chat or direct message rechecks the account and permissions before showing the page. Each host supplies its own membership list. The app identifies a workspace by the host fingerprint and workspace ID and remembers its last chat locally. The routed page has an isolated navigation control. Only the bundled home can start or stop a host.
 
 Choose **New chat → Message someone** or search for a name, including **Saved messages** for yourself. Each person has one conversation per host across all shared folders. Recent chats shows conversations after the first message. In a DM, **Start shared chat** opens a separate draft with that person. Choose a folder for the work. Private messages and unsent text stay in the DM.
+
+### Sather artwork
+
+The [optical variants](../../crates/bt-web/src/workspace/sather) are the source for both web and native marks. On macOS with librsvg installed, run `python3 deploy/desktop/macos/make-icon.py` to regenerate the Finder icon. Choose artwork by display size before scaling for Retina. Finder uses 10:10, and the smallest favicon stays static. The app loads the SVGs directly, redraws once a minute or after a clock change or wake, and animates only during a completion. Notification Center plays the bundled recording at the first peak, subject to system delivery and sound settings.
 
 ## Preview edits to the shared chat client
 

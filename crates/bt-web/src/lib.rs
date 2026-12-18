@@ -47,9 +47,35 @@ async fn asset(mime: &'static str, name: &str, embedded: &'static str) -> Respon
         .into_response()
 }
 
+/// Shared artwork for the workspace and trace viewer.
+pub fn sather_router() -> Router {
+    Router::new().route(
+        "/sather/{file}",
+        get(|Path(file): Path<String>| async move {
+            let body = match file.as_str() {
+                "Sather.svg" => include_str!("workspace/sather/Sather.svg"),
+                "Sather-128.svg" => include_str!("workspace/sather/Sather-128.svg"),
+                "Sather-64.svg" => include_str!("workspace/sather/Sather-64.svg"),
+                "Sather-48.svg" => include_str!("workspace/sather/Sather-48.svg"),
+                "Sather-32.svg" => include_str!("workspace/sather/Sather-32.svg"),
+                "Sather-16.svg" => include_str!("workspace/sather/Sather-16.svg"),
+                "clock.mjs" => include_str!("workspace/sather/clock.mjs"),
+                _ => return StatusCode::NOT_FOUND.into_response(),
+            };
+            let mime = if file.ends_with(".svg") {
+                "image/svg+xml"
+            } else {
+                "text/javascript; charset=utf-8"
+            };
+            asset(mime, &format!("sather/{file}"), body).await
+        }),
+    )
+}
+
 /// Static client only. The host supplies the data source and handles access.
 pub fn router() -> Router {
     Router::new()
+        .nest("/workspace", sather_router())
         .route(
             "/workspace",
             get(|| {

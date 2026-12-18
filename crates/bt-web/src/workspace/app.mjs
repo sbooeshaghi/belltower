@@ -572,16 +572,20 @@ async function start() {
   let noticeStorage;
   try { noticeStorage = window.localStorage; } catch {}
   const baseTitle = document.title;
-  let noticeKey, unreadItems = new Set();
+  let currentNotice = null, unreadItems = new Set();
   const notices = live && messageNotices(noticePrefix, noticeStorage, (unread, latest) => {
     for (const row of $('chats').children) markUnread(row.querySelector('.chat-item'), unread.has('chat/'+row.dataset.id));
     for (const row of $('contacts').children) markUnread(row, unread.has('dm/'+row.dataset.peer));
     unreadItems = unread; drawNotifications();
     document.title = unread.size ? '('+unread.size+') '+baseTitle : baseTitle;
-    noticeKey = latest;
+    // Changing an unrelated badge must not replay the current announcement.
+    if (currentNotice === latest) return;
+    currentNotice = latest;
     $('message-notice').hidden = !latest;
-    const label = !latest ? '' : latest.startsWith('dm/') ? 'Direct message from '+memberLabel(latest.slice(3))
-      : 'New message in '+chatTitle(latest.slice(5));
+    $('message-notice').dataset.source = latest?.source || '';
+    const key = latest?.key;
+    const label = !key ? '' : key.startsWith('dm/') ? 'Direct message from '+memberLabel(key.slice(3))
+      : 'New message in '+chatTitle(key.slice(5));
     $('notice-open').textContent = label;
     $('notice-announcement').textContent = label;
   }, directNotices);
@@ -601,7 +605,7 @@ async function start() {
     if (key.startsWith('dm/')) enterDirect(key.slice(3));
     else void openLiveTask(key.slice(5),'push');
   }
-  $('notice-open').onclick = () => openNotice(noticeKey);
+  $('notice-open').onclick = () => openNotice(currentNotice?.key);
   function drawNotifications() {
     const rows = [...unreadItems].map(key => button(key.startsWith('dm/') ? 'Message from '+memberLabel(key.slice(3)) :
       'New message in '+chatTitle(key.slice(5)),() => openNotice(key),'sidebar-item'));
@@ -1063,6 +1067,7 @@ async function start() {
         ...(Object.keys(budget).length ? {budget} : {}), ...(model ? {model_id:model.model_id} : {}),
         ...(hosted && model?.connection_id ? {connection_id:model.connection_id} : {})});
       session.empty = true;
+      notices.created(session.session_id);
       tasks.set(session.session_id, session);
       renderChats();
       return chatView(session, branch.branch_id);

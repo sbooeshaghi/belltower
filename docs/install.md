@@ -293,7 +293,7 @@ Finish active turns and let collaborators know the host will disconnect. On a ho
 
 Keep the old application and a matching copy of its data, including account profiles, journals, ownership files and project volumes. If a journal uses SQLite write-ahead logging, keep its sidecar files with it or use SQLite’s backup API.
 
-Journals opened by v0.1.28 can upgrade directly to v0.1.29. For older installations, check each journal separately. A journal last opened before v0.1.23 may lack the chat title table. If you need the intermediate version on Linux, use the [v0.1.28 installer](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.28/install.sh). The regular installer selects the latest release.
+Journals opened by v0.1.28 or v0.1.29 can upgrade directly to v0.1.30. For older installations, check each journal separately. A journal last opened before v0.1.23 may lack the chat title table. If you need the intermediate version on Linux, use the [v0.1.28 installer](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.28/install.sh). The regular installer selects the latest release.
 
 1. Under the original account, start the [v0.1.28 host](https://github.com/sbooeshaghi/belltower/releases/tag/v0.1.28) and open a known conversation in each affected folder or profile. Check direct messages separately. Opening the journal adds the missing table. Installing the binary or viewing the sidebar alone leaves dormant journals unchanged.
 2. Verify that the history loads and stop the host again. If ownership is unknown or the journal still reports an unsupported layout, keep the original intact. Never create an ownership file by hand.

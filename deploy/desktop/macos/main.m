@@ -5,6 +5,7 @@
 #import <WebKit/WebKit.h>
 #import <UserNotifications/UserNotifications.h>
 #import "CommandLineTools.h"
+#import "SatherDock.h"
 #import "WorkspaceDirectory.h"
 
 // Only a workspace that the host has authorized can be resumed in place.
@@ -50,6 +51,9 @@
 @property(nonatomic, strong) WorkspaceDirectory *directory;
 @property(nonatomic, strong) WKContentWorld *navigationWorld;
 @property(nonatomic, strong) UNUserNotificationCenter *notifications;
+@property(nonatomic, strong) SatherDock *dock;
+@property(nonatomic) NSTimeInterval bellUntil;
+@property(nonatomic, weak) WKWebView *strikingView;
 @property(nonatomic, strong) NSMapTable<WKWebView *, NSString *> *noticeIDs;
 @property(nonatomic, copy) NSString *openingNotice;
 @property(nonatomic, copy) NSString *workspaceScript, *commandLineScript, *notificationScript, *activeKey, *createName, *restoreTask,
@@ -136,6 +140,8 @@ static NSFileHandle *claimInstance(NSURL *folder, NSError **error) {
         return;
     }
     self.resources = NSBundle.mainBundle.resourceURL;
+    self.dock = [[SatherDock alloc] initWithResources:self.resources];
+    [self.dock start];
     NSData *manifest =
         [NSData dataWithContentsOfURL:[self.resources URLByAppendingPathComponent:@"runtime.json"]];
     self.origin = [NSJSONSerialization JSONObjectWithData:manifest options:0 error:NULL][@"origin"];
@@ -246,6 +252,8 @@ static NSFileHandle *claimInstance(NSURL *folder, NSError **error) {
     button.keyEquivalent = self.accountHelper ? @"\033" : @"\r";
     button.bezelColor = [NSColor colorWithSRGBRed:0.16 green:0.32 blue:0.26 alpha:1];
     NSStackView *stack = [NSStackView stackViewWithViews:@[title, note, button]];
+    NSImageView *mark = self.dock.loginMark;
+    if (mark) [stack insertArrangedSubview:mark atIndex:0];
     stack.orientation = NSUserInterfaceLayoutOrientationVertical;
     stack.spacing = 18;
     stack.translatesAutoresizingMaskIntoConstraints = NO;
@@ -520,6 +528,7 @@ static NSFileHandle *claimInstance(NSURL *folder, NSError **error) {
     });
 }
 - (void)applicationWillTerminate:(NSNotification *)notification {
+    [self.dock stop];
     [self clearMessageNotifications];
     [self.directorySession invalidateAndCancel];
     [self stopPersonalServer];
@@ -572,21 +581,64 @@ static NSFileHandle *claimInstance(NSURL *folder, NSError **error) {
 
     // Each page has one current notice. Retire the previous action as soon as
     // the message is read, dismissed or superseded. Never persist a chat URL.
+    BOOL agent = [message.body hasPrefix:@"agent:"];
+    NSString *identifier = agent ? [message.body substringFromIndex:6] : message.body;
     NSString *previous = [self.noticeIDs objectForKey:view];
+    if (identifier.length && (![[NSUUID alloc] initWithUUIDString:identifier] || [identifier isEqual:previous])) return;
     if (previous) {
         [self.noticeIDs removeObjectForKey:view];
         [self.notifications removePendingNotificationRequestsWithIdentifiers:@[previous]];
         [self.notifications removeDeliveredNotificationsWithIdentifiers:@[previous]];
     }
-    NSString *identifier = message.body;
     if (!identifier.length || self.chatWindowInFront) return;
     if (!self.noticeIDs) self.noticeIDs = NSMapTable.weakToStrongObjectsMapTable;
     [self.noticeIDs setObject:identifier forKey:view];
-    UNMutableNotificationContent *content = [UNMutableNotificationContent new];
-    content.title = @"New message";
-    content.sound = UNNotificationSound.defaultSound;
-    [self.notifications addNotificationRequest:[UNNotificationRequest requestWithIdentifier:identifier
-        content:content trigger:nil] withCompletionHandler:nil];
+    // An action can expire while checking permission or during the bell's
+    // lead-in. Recheck its origin and focus immediately before delivery.
+    BOOL (^eligible)(void) = ^BOOL {
+        return [[self.noticeIDs objectForKey:view] isEqual:identifier] &&
+               !self.chatWindowInFront && [self canNotifyFrom:view];
+    };
+    void (^deliver)(UNNotificationSound *) = ^(UNNotificationSound *sound) {
+        if (!eligible()) return;
+        UNMutableNotificationContent *content = [UNMutableNotificationContent new];
+        content.title = agent ? @"Task complete" : @"New message";
+        content.sound = sound;
+        [self.notifications addNotificationRequest:[UNNotificationRequest requestWithIdentifier:identifier
+            content:content trigger:nil] withCompletionHandler:nil];
+    };
+    if (!agent) {
+        deliver(NSProcessInfo.processInfo.systemUptime < self.bellUntil ? nil : UNNotificationSound.defaultSound);
+        return;
+    }
+    [self.notifications getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!eligible() || settings.authorizationStatus == UNAuthorizationStatusDenied ||
+                settings.authorizationStatus == UNAuthorizationStatusNotDetermined) return;
+            double now = NSProcessInfo.processInfo.systemUptime;
+            if (settings.authorizationStatus != UNAuthorizationStatusAuthorized) {
+                deliver(nil);
+                return;
+            }
+            // One swing across connected hosts. If this page replaces its
+            // pending action before the strike, the newest action inherits it.
+            if (now >= self.bellUntil) {
+                self.strikingView = view;
+                self.bellUntil = now + 1.25;
+                [self.dock ring];
+            }
+            double lead = self.bellUntil - 1.05 - now;
+            if (lead <= 0 || view != self.strikingView) {
+                deliver(nil);
+                return;
+            }
+            // Let Notification Center enforce sound preferences, Focus and mute.
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(lead * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                deliver(settings.soundSetting == UNNotificationSettingEnabled ?
+                    [UNNotificationSound soundNamed:@"Sather-Light.wav"] : nil);
+            });
+        });
+    }];
 }
 - (void)openMessageNotification:(NSString *)identifier {
     for (WKWebView *view in self.noticeIDs) {

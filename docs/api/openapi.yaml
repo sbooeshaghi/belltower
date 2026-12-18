@@ -4162,6 +4162,12 @@
       "ListSessionsResponse": {
         "additionalProperties": false,
         "properties": {
+          "agent_replies": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
+          },
           "incoming": {
             "additionalProperties": {
               "type": "integer"
@@ -7408,7 +7414,7 @@
   "info": {
     "description": "Public HTTP and SSE API for Belltower clients.",
     "title": "Belltower Server API",
-    "version": "0.1.29"
+    "version": "0.1.30"
   },
   "openapi": "3.1.0",
   "paths": {

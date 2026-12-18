@@ -215,7 +215,9 @@ fn incoming_heads_use_committed_messages_from_other_speakers_and_visible_agent_r
         store.chat_activity(&lin).unwrap().incoming[&session.session_id],
         peer
     );
+    assert!(store.chat_activity(&lin).unwrap().agent_replies.is_empty());
     let reply = append(&mut store, Message::text(Role::Assistant, "Finished"));
+    assert!(store.chat_activity(&lin).unwrap().agent_replies.is_empty());
     assert_eq!(
         store.chat_activity(&lin).unwrap().incoming[&session.session_id],
         reply
@@ -297,12 +299,9 @@ fn only_a_completed_turn_advances_the_incoming_reply_past_progress_and_tools() {
     store.create_session(&session, &branch).unwrap();
     let reader = "Lin".to_owned().try_into().unwrap();
     let head = |store: &SqliteSessionStore| {
-        store
-            .chat_activity(&reader)
-            .unwrap()
-            .incoming
-            .get(&session.session_id)
-            .copied()
+        let activity = store.chat_activity(&reader).unwrap();
+        assert_eq!(activity.agent_replies, activity.incoming);
+        activity.incoming.get(&session.session_id).copied()
     };
     let mut expected = None;
     for status in [
@@ -351,6 +350,42 @@ fn only_a_completed_turn_advances_the_incoming_reply_past_progress_and_tools() {
         }
         assert_eq!(head(&store), expected);
     }
+}
+
+#[test]
+fn child_replies_and_progress_before_a_final_tool_result_are_quiet() {
+    let mut store = SqliteSessionStore::open_in_memory().unwrap();
+    let (parent, branch) = sample_session();
+    let child = child_session(&parent, &branch);
+    for (session, branch) in [(parent, branch), child] {
+        store.create_session(&session, &branch).unwrap();
+        let turn = TurnId::new();
+        store
+            .append_event(&turn_started_event(&session, &branch, turn))
+            .unwrap();
+        let message = |role| {
+            EventEnvelope::new(
+                session.session_id,
+                branch.branch_id,
+                SpanKind::Agent,
+                EventPayload::MessageAppended {
+                    message: Message::text(role, "Details"),
+                },
+            )
+            .with_turn_id(turn)
+        };
+        store.append_event(&message(Role::Assistant)).unwrap();
+        if session.parent_session_id.is_none() {
+            store.append_event(&message(Role::Tool)).unwrap();
+        }
+        store
+            .append_event(&turn_finished_event(&session, &branch, turn))
+            .unwrap();
+    }
+    let reader = "Lin".to_owned().try_into().unwrap();
+    let activity = store.chat_activity(&reader).unwrap();
+    assert!(activity.incoming.is_empty());
+    assert!(activity.agent_replies.is_empty());
 }
 
 fn queued_message_event(

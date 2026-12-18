@@ -65,11 +65,27 @@ static NSUInteger documentLoads;
 @end
 // Capture real notification requests without prompting for permission or posting
 // test messages to the developer's Notification Center.
+@interface TestBell : SatherDock
+@property(nonatomic) NSUInteger rings;
+@property(nonatomic) NSTimeInterval started;
+@end
+@implementation TestBell
+- (void)ring {
+    self.rings++;
+    self.started = NSProcessInfo.processInfo.systemUptime;
+}
+@end
+
 @interface TestNotifications : NSObject
+@property(nonatomic) UNAuthorizationStatus authorizationStatus;
+@property(nonatomic) UNNotificationSetting soundSetting;
 @property(nonatomic, strong) UNNotificationRequest *latest;
 @property(nonatomic) NSUInteger deliveries;
 @end
 @implementation TestNotifications
+- (void)getNotificationSettingsWithCompletionHandler:(void (^)(UNNotificationSettings *))callback {
+    callback((id)self);
+}
 - (void)addNotificationRequest:(UNNotificationRequest *)request withCompletionHandler:(void (^)(NSError *))completion {
     self.latest = request;
     self.deliveries++;
@@ -258,6 +274,10 @@ static void checkCommandLineTools(TestDesktop *app) {
 static void checkPersonalLaunch(NSString *base, NSUserDefaults *prefs, NSString *bundle) {
     TestDesktop *app = launch(base, prefs, @"");
     TestNotifications *alerts = [TestNotifications new];
+    alerts.authorizationStatus = UNAuthorizationStatusAuthorized;
+    alerts.soundSetting = UNNotificationSettingEnabled;
+    TestBell *bell = [TestBell new];
+    app.dock = bell;
     app.notifications = (id)alerts;
     NSString *profile = NSProcessInfo.processInfo.environment[@"BELLTOWER_CONFIG_DIR"];
     check(profile.length && [NSProcessInfo.processInfo.environment[@"BELLTOWER_AUTH_STORE"] isEqual:@"file"],
@@ -368,11 +388,15 @@ static void checkPersonalLaunch(NSString *base, NSUserDefaults *prefs, NSString 
     // Simulate the server committing an assistant reply without calling a paid model.
     js(app.personal, @"const origFetch=window.fetch;window.fetch=async (...args)=>{const response=await origFetch(...args);"
         "if(!String(args[0]).startsWith('/chats?'))return response;"
-        "const listing=await response.json();listing.incoming[localDraft.session.session_id]=42;return Response.json(listing)};"
+        "const listing=await response.json();listing.incoming[localDraft.session.session_id]=42;"
+        "listing.agent_replies={[localDraft.session.session_id]:42};return Response.json(listing)};"
         "void window.refreshPrivateChat()",page);
     until(^BOOL { return alerts.latest != nil; }, @"an incoming message on the private page alerts a background reader");
     UNNotificationRequest *firstAlert = alerts.latest;
-    check(alerts.deliveries == 1 && [firstAlert.content.title isEqual:@"New message"] &&
+    check(bell.rings == 1 && NSProcessInfo.processInfo.systemUptime - bell.started >= .195 &&
+          firstAlert.content.sound && ![firstAlert.content.sound isEqual:UNNotificationSound.defaultSound],
+          @"the local notification uses only Light, after the lead-in");
+    check(alerts.deliveries == 1 && [firstAlert.content.title isEqual:@"Task complete"] &&
           !firstAlert.content.body.length && !firstAlert.content.userInfo.count &&
           [[NSUUID alloc] initWithUUIDString:firstAlert.identifier], @"an alert never includes chat text, title or destination");
     js(app.personal, @"void window.refreshPrivateChat().then(()=>window.refreshed=true)",page);
@@ -423,11 +447,25 @@ static void checkPersonalLaunch(NSString *base, NSUserDefaults *prefs, NSString 
     js(app.web, @"void (stopButton.hidden=true)",page);
     check([js(app.web, @"stopButton.hidden",page) boolValue] && alerts.deliveries == 1,
           @"progress during a solo run and stopping it are both quiet");
+    app.bellUntil = 0;
+    alerts.authorizationStatus = UNAuthorizationStatusDenied;
+    js(app.web, @"notice.dataset.source='agent';showNotice(a1)",page);
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.25]];
+    check(alerts.deliveries == 1 && bell.rings == 1, @"denied alerts have no system sound or motion");
+    alerts.authorizationStatus = UNAuthorizationStatusAuthorized;
+    alerts.soundSetting = UNNotificationSettingDisabled;
+    js(app.web, @"notice.dataset.source='agent';showNotice(a1)",page);
+    until(^BOOL { return bell.rings == 2; }, @"a hosted completion begins a swing");
     js(app.web, @"showNotice(a1)",page);
-    until(^BOOL { return alerts.deliveries == 2; }, @"a hosted page can alert in the background");
+    until(^BOOL { return alerts.deliveries == 2; }, @"a burst of hosted completions shares one strike");
+    check(bell.rings == 2 && !alerts.latest.content.sound && [alerts.latest.content.title isEqual:@"Task complete"],
+          @"a remote completion respects muted notification sounds");
+    alerts.soundSetting = UNNotificationSettingEnabled;
     NSString *superseded = alerts.latest.identifier;
-    js(app.web, @"showNotice(a2)",page);
+    js(app.web, @"notice.dataset.source='human';showNotice(a2)",page);
     until(^BOOL { return alerts.deliveries == 3; }, @"another reply with the same title replaces the action");
+    check(bell.rings == 2 && [alerts.latest.content.title isEqual:@"New message"] && !alerts.latest.content.sound,
+          @"a human message keeps its own title without doubling the sound");
     [app openMessageNotification:superseded];
     check([js(app.web, @"new URL(location).searchParams.get('task')===a1",page) boolValue], @"stale alerts cannot open a different chat");
     [app showPersonal:nil];

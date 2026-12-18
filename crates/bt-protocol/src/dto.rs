@@ -159,6 +159,9 @@ pub struct ListSessionsResponse {
     pub sessions: Vec<SessionRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub incoming: Option<BTreeMap<SessionId, i64>>,
+    /// Incoming heads that are the final reply of a completed root turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_replies: Option<BTreeMap<SessionId, i64>>,
     /// Addressable sessions without a message, omitted from recent conversations.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub empty: Vec<SessionId>,

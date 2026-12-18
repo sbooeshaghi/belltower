@@ -36,6 +36,7 @@ header a { text-decoration: none; }
 }
 main { margin-block: clamp(2rem, 10vh, 7rem) 4rem; }
 main.narrow { max-width: 28rem; }
+.sather-mark { display: block; margin-bottom: 1.15rem; }
 h1, h2 { line-height: 1.12; letter-spacing: -.043em; margin: 0 0 .8rem; font-weight: 650; }
 h1 { font-size: clamp(2rem, 5vw, 2.6rem); }
 h2 { font-size: 1.37rem; letter-spacing: -.025em; }

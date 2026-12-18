@@ -66,6 +66,15 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
             response = await self.client.get(path)
             self.assertEqual(response.status, 200)
             self.assertIn(response.content_type, allowed)
+        download = await self.client.get("/download/")
+        self.assertIn('/connect/sather/clock.mjs', await download.text())
+        for name, mime in (("Sather-16.svg", "image/svg+xml"), ("Sather-64.svg", "image/svg+xml"),
+                           ("clock.mjs", "text/javascript")):
+            response = await self.client.get("/connect/sather/" + name)
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.content_type, mime)
+        self.assertEqual((await self.client.get("/connect/sather/Sather-24.svg")).status, 404)
+
         for path in ("/download/README.md", "/download/account-keys.mjs", "/download/router.py"):
             self.assertEqual((await self.client.get(path)).status, 404)
 
@@ -83,6 +92,7 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         base = re.search(r'src="(/connect/ui/[0-9a-f]{64}/)bootstrap\.mjs"', html)[1]
         for name in ("transport.mjs", "assets/live.mjs", "assets/style.css", "workspace-tls.js"):
             self.assertIn(base + name, html)
+        self.assertIn('href="/connect/sather/Sather-16.svg"', html)
         self.assertNotIn("katex.mjs", html)
         self.assertNotIn("xterm.mjs", html)
         bridge = await self.client.get("/connect/assets/live.mjs")

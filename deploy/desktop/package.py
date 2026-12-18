@@ -42,7 +42,8 @@ def inputs():
     extra = subprocess.check_output(["git", "ls-files", "-z", "--others", "--exclude-standard", "--",
                                      ":(glob)crates/*/src/**/*.rs", ":(glob)crates/*/src/**/*.py",
                                      ":(glob)crates/*/src/**/*.sql",
-                                     "crates/bt-web/src/workspace/*.mjs"], cwd=ROOT)
+                                     "crates/bt-web/src/workspace/*.mjs",
+                                     "crates/bt-web/src/workspace/sather/*"], cwd=ROOT)
     paths.update(os.fsdecode(n) for n in extra.split(b"\0") if n)
     for name in ("host.py", "relay.py", "enrollment.py", "desktop_host.py", "device.py", "headless.py"):
         paths.add("deploy/routed-host/" + name)
@@ -189,6 +190,7 @@ def app(out, arch, runtime, identity):
             "-framework",
             "Security",
             str(HERE / "macos/main.m"),
+            str(HERE / "macos/SatherDock.m"),
             str(HERE / "macos/CommandLineTools.m"),
             str(HERE / "macos/WorkspaceDirectory.m"),
             "-o",
@@ -203,8 +205,16 @@ def app(out, arch, runtime, identity):
         # signed server and the runtime it discovers in ../Resources.
         (helpers / "bt-server").symlink_to("../MacOS/bt-server")
         icon = HERE / "macos/AppIcon.icns"
-        if icon.exists():
-            shutil.copy2(icon, resources / "AppIcon.icns")
+        shutil.copy2(icon, resources / "AppIcon.icns")
+        # Notification Center resolves custom sounds at the bundle resource root.
+        audio = HERE / "macos/Sather"
+        shutil.copy2(audio / "Sather-Light.wav", resources)
+        art = resources / "Sather"
+        art.mkdir()
+        for name in ("NOTICE.md", "Original-readme.txt"):
+            shutil.copy2(audio / name, art)
+        for suffix in ("", "-128", "-64", "-48", "-32", "-16"):
+            shutil.copy2(ROOT / f"crates/bt-web/src/workspace/sather/Sather{suffix}.svg", art)
         plist = {
             "CFBundleIdentifier": "org.belltower.desktop",
             "CFBundleName": "Belltower",
