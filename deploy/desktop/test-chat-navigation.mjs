@@ -146,7 +146,8 @@ try {
       if (chatGuest || personalMember) {
         const rows = chats.filter(chat => personalMember || invitedChats.has(chat.session_id))
           .map(({project_root,...chat}) => invitedChats.has(chat.session_id)
-            ? {...chat,guest_files:true,guest_agent:!chat.people_only} : chat);
+            ? {...chat,guest_files:project_root !== '/no-files',
+                guest_agent:project_root !== '/no-files' && !chat.people_only} : chat);
         return json({sessions:rows,members:personalMember ? members : [],incoming:{}});
       }
       if (space === first && route === host) members.push({subject:'alice',name:'Alice'});
@@ -1662,6 +1663,66 @@ try {
   textOnly = false;
   await open(host,second,otherChat);
   await waitForReply(host,second,otherChat);
+
+  // A Linux upgrade keeps old fileless chats alongside newly isolated chats.
+  const retained = {...session(randomUUID(),'Earlier chat without files'),project_root:'/no-files'};
+  sessions[host][first].push(retained);
+  invitedChats.add(retained.session_id);
+  const retainedFileRequests = [];
+  const watchRetainedFiles = request => {
+    const path = new URL(request.url()).pathname;
+    if (new RegExp('/sessions/'+retained.session_id+'/(directory|file|terminal)(/|$)').test(path)) {
+      retainedFileRequests.push(path);
+    }
+  };
+  page.on('request',watchRetainedFiles);
+  const browserHome = page.locator('#browser-home');
+  const fileStart = browserHome.locator('[data-page=files]');
+  const terminalStart = browserHome.locator('[data-page=terminal]');
+  async function checkRetainedChat(isGuest) {
+    await open(host,first,retained.session_id);
+    await waitForReply(host,first,retained.session_id);
+    if (!await page.locator('#details').isVisible()) await page.locator('#show-details').click();
+    await browserHome.waitFor();
+    await page.locator('#browser-empty').getByText(isGuest ? 'This chat has no shared folder.' :
+      'This chat has no files.', {exact:false}).waitFor();
+    assert.equal(await fileStart.isVisible(),false);
+    assert.equal(await terminalStart.isVisible(),false);
+    assert.equal(await page.locator('#chat-folder').isVisible(),false);
+  }
+
+  await checkRetainedChat(false);
+  await page.locator('#chats .chat-item').getByText('Lab notes',{exact:true}).click();
+  await waitForReply(host,first,labChat);
+  await page.locator('#new-tab').click();
+  await fileStart.waitFor();
+  await terminalStart.waitFor();
+  await checkFiles('plate.csv');
+  await page.locator('#chats .chat-item').getByText(retained.display_name,{exact:true}).click();
+  await waitForReply(host,first,retained.session_id);
+  await page.locator('#new-chat').click();
+  await page.locator('#draft-project').click();
+  await page.locator('#draft-project-dialog').getByText('Raw data',{exact:true}).waitFor();
+  await page.keyboard.press('Escape');
+  await page.locator('#show-details').click();
+  await fileStart.click();
+  await page.locator('#browser-panel').getByText('Raw data',{exact:true}).waitFor();
+
+  chatGuest = true;
+  subject = lior;
+  await checkRetainedChat(true);
+  await page.locator('#chats .chat-item').getByText('Lab notes',{exact:true}).click();
+  await waitForReply(host,first,labChat);
+  await checkFiles('plate.csv');
+  assert.equal(await terminalStart.isVisible(),false);
+  assert.deepEqual(retainedFileRequests,[]);
+  page.off('request',watchRetainedFiles);
+  // Leave the guest's remembered tray on its home page for the invitation flow below.
+  await page.locator('#new-tab').click();
+  sessions[host][first].pop();
+  invitedChats.delete(retained.session_id);
+  chatGuest = false;
+  subject = owner;
 
   // Keep the roster open while a single-chat guest outside the host directory joins.
   const watched = site+'/w/'+first+'/sessions/'+labChat+'/audience';
