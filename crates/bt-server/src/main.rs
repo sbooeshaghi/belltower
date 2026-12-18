@@ -9,6 +9,7 @@ mod desktop;
 mod exports;
 mod identity;
 mod inspection_tools;
+mod journals;
 mod metadata_routes;
 mod openapi;
 mod operator_routes;
@@ -40,17 +41,16 @@ use bt_protocol::{
     BranchOperatorCommandsPageResponse, BranchOperatorCommandsResponse, BranchesResponse,
     CompactSessionRequest, CompactSessionResponse, ConnectionModelsResponse, ConnectionsResponse,
     ContextCompactionDto, CreateBranchRequest, CreateBranchResponse, CreateSessionRequest,
-    CreateSessionResponse, ErrorEnvelope, ListSessionsResponse, McpInventoryResponse,
-    McpServersResponse, McpToolsResponse, ModelBackendsResponse, ModelRecommendationsResponse,
-    PROTOCOL_HEADER, PROTOCOL_VERSION, RawChunkDto, RawSseEnvelope, RecordedOperatorCommandDto,
-    SendMessageOutcome, SendMessageRequest, SendMessageResponse, SequencedMessageDto,
-    SessionBranchInspectionResponse, SessionEventsResponse, SessionExecutionResponse,
-    SessionInspectionResponse, SessionLineageResponse, SessionMessagesResponse,
-    SessionQueueClearResponse, SessionQueueResponse, SessionRawChunksResponse,
-    SessionSearchResponse, SessionToolCallResponse, SessionTreeResponse, SessionTurnsResponse,
-    SessionWorkflowResponse, SpawnSessionRequest, SpawnSessionResponse, StatusInspectionResponse,
-    TurnRawChunksPageResponse, UpdateSessionBudgetRequest, UpdateSessionRequest,
-    negotiate_protocol_version,
+    CreateSessionResponse, ErrorEnvelope, McpInventoryResponse, McpServersResponse,
+    McpToolsResponse, ModelBackendsResponse, ModelRecommendationsResponse, PROTOCOL_HEADER,
+    PROTOCOL_VERSION, RawChunkDto, RawSseEnvelope, RecordedOperatorCommandDto, SendMessageOutcome,
+    SendMessageRequest, SendMessageResponse, SequencedMessageDto, SessionBranchInspectionResponse,
+    SessionEventsResponse, SessionExecutionResponse, SessionInspectionResponse,
+    SessionLineageResponse, SessionMessagesResponse, SessionQueueClearResponse,
+    SessionQueueResponse, SessionRawChunksResponse, SessionSearchResponse, SessionToolCallResponse,
+    SessionTreeResponse, SessionTurnsResponse, SessionWorkflowResponse, SpawnSessionRequest,
+    SpawnSessionResponse, StatusInspectionResponse, TurnRawChunksPageResponse,
+    UpdateSessionBudgetRequest, UpdateSessionRequest, negotiate_protocol_version,
 };
 use bt_readiness::{inspect_connection_model_inventory, inspect_connection_models, inspect_status};
 use bt_runtime::{BelltowerRuntime, TurnRunRequest, UserMessageAdmission};
@@ -302,11 +302,6 @@ fn open_state(
 }
 
 fn start_agent_app(state: &AppState) -> Result<Router, Box<dyn std::error::Error>> {
-    if state.runtime.workspace().model_only() {
-        eprintln!(
-            "Chat only · isolated tools are unavailable. Choose a private host folder to work directly with files."
-        );
-    }
     let recovered_agent_turns = state.runtime.start_wake_pump(state.clone())?;
     if recovered_agent_turns > 0 {
         tracing::info!(
@@ -389,9 +384,15 @@ async fn serve(
             }
         },
     );
-    let model_db = args.database.as_ref().map(|db| format!("{db}.model-only"));
     let owner_folders = args.owner_folders
         || (!args.web && args.join_token_file.is_none() && args.workspace_container.is_none());
+    // Only implicit private journals share an account's history. A worker
+    // opened on an explicit database must never discover another journal.
+    let model_db = match args.database.as_ref() {
+        Some(db) if args.desktop => Some(format!("{db}.model-only")),
+        None if owner_folders => Some(config_dir().join("model-only.sqlite").to_string()),
+        _ => None,
+    };
     let database_path = args
         .database
         .map(|db| {
@@ -453,6 +454,11 @@ async fn serve(
         axum::serve(listener, app.layer(middleware::from_fn(identity::verified))).await?;
         return Ok(());
     }
+    if state.runtime.workspace().model_only() {
+        eprintln!(
+            "Chat only · isolated tools are unavailable. Choose a private host folder to work directly with files."
+        );
+    }
     let mut app = start_agent_app(&state)?;
     let mut secondary = Vec::new();
     if owner_folders && !matches!(state.runtime.workspace(), bt_workspace::Workspace::Local) {
@@ -470,24 +476,25 @@ async fn serve(
             secondary.push((native, routes));
         }
     }
+    if state.runtime.workspace().container_id().is_some()
+        && let Some(db) = model_db
+        && std::path::Path::new(&db).try_exists()?
+    {
+        let history = open_state(
+            session,
+            config,
+            follow_account,
+            db,
+            bt_workspace::Workspace::ModelOnly,
+            token.clone(),
+        )?;
+        let routes = start_agent_app(&history)?;
+        secondary.push((history, routes));
+    }
     if args.desktop {
-        if !state.runtime.workspace().model_only()
-            && let Some(db) = model_db
-            && std::path::Path::new(&db).is_file()
-        {
-            let history = open_state(
-                session,
-                config,
-                follow_account,
-                db,
-                bt_workspace::Workspace::ModelOnly,
-                token,
-            )?;
-            let routes = start_agent_app(&history)?;
-            secondary.push((history, routes));
-        }
         return desktop::serve(listener, app, state, secondary).await;
     }
+    app = journals::route(app, &state, secondary);
     if args.web {
         eprintln!("Private controller ready. Open this host through OpenSci.");
         if args.manage_keys {
@@ -556,13 +563,16 @@ fn build_app(state: AppState) -> Router {
             get(stream_subagents),
         )
         .route("/connections", get(connections))
-        .route("/chats", get(list_chats))
+        .route("/chats", get(journals::list_chats))
         .route("/projects", get(workspace_files::projects))
         .route(
             "/storage",
             get(workspace_files::storage).post(workspace_files::update_storage),
         )
-        .route("/sessions", post(create_session).get(list_sessions))
+        .route(
+            "/sessions",
+            post(create_session).get(journals::list_sessions),
+        )
         .route(
             "/sessions/{session_id}",
             get(get_session).post(update_session),
@@ -1170,57 +1180,6 @@ async fn get_session(
         .inspect_session(session_id)?
         .ok_or_else(|| not_found_error("session"))?;
     Ok(Json(SessionInspectionResponse { inspection }))
-}
-
-#[derive(Deserialize)]
-struct ChatListQuery {
-    activity_for: Option<bt_core::ParticipantName>,
-}
-
-async fn list_chats(
-    State(state): State<AppState>,
-    secondary: Option<axum::Extension<desktop::Journals>>,
-    Query(query): Query<ChatListQuery>,
-) -> Result<Json<ListSessionsResponse>, ApiError> {
-    let mut sessions = state.runtime.list_chats()?;
-    let mut activity = query
-        .activity_for
-        .as_ref()
-        .map(|p| state.runtime.chat_activity(p))
-        .transpose()?;
-    if let Some(others) = secondary {
-        for (other, _) in others.0.0.iter() {
-            sessions.extend(other.runtime.list_chats()?);
-            if let (Some(map), Some(p)) = (&mut activity, &query.activity_for) {
-                let more = other.runtime.chat_activity(p)?;
-                map.incoming.extend(more.incoming);
-                map.agent_replies.extend(more.agent_replies);
-                map.empty.extend(more.empty);
-            }
-        }
-        sessions.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
-    }
-    let (incoming, agent_replies, empty) = activity
-        .map(|a| (Some(a.incoming), Some(a.agent_replies), a.empty))
-        .unwrap_or_default();
-    Ok(Json(ListSessionsResponse {
-        sessions,
-        incoming,
-        agent_replies,
-        empty,
-    }))
-}
-
-async fn list_sessions(
-    State(state): State<AppState>,
-) -> Result<Json<ListSessionsResponse>, ApiError> {
-    let sessions = state.runtime.list_sessions()?;
-    Ok(Json(ListSessionsResponse {
-        sessions,
-        incoming: None,
-        agent_replies: None,
-        empty: vec![],
-    }))
 }
 
 async fn session_image(

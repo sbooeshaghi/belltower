@@ -115,45 +115,6 @@ async fn select_provider(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// A private view may have several account-bound journals. Only creation uses
-/// an explicit location. Every subsequent operation follows the recorded ID,
-/// including terminal requests, child sessions and interrupted-turn recovery.
-#[derive(Clone)]
-pub(super) struct Journals(pub Arc<Vec<(AppState, Router)>>);
-
-async fn route_session(
-    State(others): State<Journals>,
-    mut request: Request,
-    next: Next,
-) -> Response {
-    use tower::ServiceExt;
-    if request.uri().path() == "/chats" {
-        request.extensions_mut().insert(others.clone());
-    }
-    if let Some(id) = request
-        .uri()
-        .path()
-        .strip_prefix("/sessions/")
-        .and_then(|path| path.split('/').next())
-        .and_then(|id| id.parse::<bt_core::SessionId>().ok())
-    {
-        for (state, routes) in others.0.iter() {
-            match state.runtime.load_session(id) {
-                Ok(Some(_)) => {
-                    return routes
-                        .clone()
-                        .oneshot(request)
-                        .await
-                        .expect("infallible router");
-                }
-                Ok(None) => (),
-                Err(error) => return ApiError(error).into_response(),
-            }
-        }
-    }
-    next.run(request).await
-}
-
 pub(super) async fn serve(
     listener: tokio::net::TcpListener,
     app: Router,
@@ -176,11 +137,7 @@ pub(super) async fn serve(
     let host_folders = secondary
         .iter()
         .any(|(s, _)| matches!(s.runtime.workspace(), bt_workspace::Workspace::Local));
-    let journals = Journals(Arc::new(secondary));
-    // Dispatch *before* axum captures path parameters in either API router.
-    let app = Router::new()
-        .fallback_service(app)
-        .layer(middleware::from_fn_with_state(journals, route_session))
+    let app = super::journals::route(app, &state, secondary)
         .merge(bt_web::router())
         .merge(admin_credentials::router(access.admin.clone(), port))
         .route("/api/desktop/preference", post(select_provider))
