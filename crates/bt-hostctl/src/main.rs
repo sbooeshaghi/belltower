@@ -29,13 +29,7 @@ fn main() -> std::process::ExitCode {
                 ExitCode::SUCCESS
             }
             Err(e) => {
-                if Path::new(state).join("scope.json").exists() {
-                    eprintln!(
-                        "Cannot reach the original Docker engine for these files. Reconnect it and retry."
-                    );
-                } else {
-                    eprintln!("{e}");
-                }
+                eprintln!("{e}");
                 ExitCode::FAILURE
             }
         };

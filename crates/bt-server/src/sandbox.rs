@@ -343,6 +343,9 @@ pub(super) async fn open(desktop: bool) -> io::Result<Workspace> {
             result => result,
         };
     }
+    // Both packaged and standalone launches must preserve the binding.
+    let reconnect =
+        || io::Error::other("Restore the original host connection to reopen this isolated folder.");
     // Never try a different engine after an explicit operator override.
     let endpoint = if let Some((tool, resources)) =
         helper().filter(|_| env::var_os("BELLTOWER_WORKER_IMAGE").is_none())
@@ -355,14 +358,14 @@ pub(super) async fn open(desktop: bool) -> io::Result<Workspace> {
             .output()
             .await?;
         if !output.status.success() {
+            if bound {
+                return Err(reconnect());
+            }
             let detail = String::from_utf8_lossy(&output.stderr);
             let reason = detail
                 .lines()
                 .last()
                 .unwrap_or("Unable to start isolated folders.");
-            if bound {
-                return Err(io::Error::other(reason.to_owned()));
-            }
             eprintln!("{reason}");
             return Ok(Workspace::ModelOnly);
         }
@@ -374,11 +377,7 @@ pub(super) async fn open(desktop: bool) -> io::Result<Workspace> {
     let engine = match docker(local, &["info", "--format", "{{.ID}}"]).await {
         Ok(engine) if !engine.is_empty() => engine,
         _ if !bound => return Ok(Workspace::ModelOnly),
-        _ => {
-            return Err(io::Error::other(
-                "Restore the original host connection to reopen this isolated folder.",
-            ));
-        }
+        _ => return Err(reconnect()),
     };
     let scope = if bound {
         serde_json::from_slice::<Scope>(&fs::read(&path)?)?

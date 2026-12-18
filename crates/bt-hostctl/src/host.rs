@@ -179,7 +179,7 @@ impl Host {
     pub fn verify_engine(&self, id: &str) -> io::Result<()> {
         match fs::read_to_string(self.dir.join("desktop-engine")) {
             Ok(old) if old != id => Err(Error::other(
-                "Select this host’s original Docker engine to reopen its workspace files.",
+                "Restore the original host connection to reopen these isolated folders.",
             )),
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
