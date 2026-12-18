@@ -658,16 +658,18 @@ async function start() {
       if (browsingContext === 'draft' && !after) side.append(button('Use this folder',() => draft.useFolder(path),'control'));
     } catch (error) { if (request === folderRequest) status.textContent = error.message; }
   }
-  // The desktop list spans several journals. Capabilities follow the open chat.
+  // A live workspace can contain both isolated and older fileless chats.
   const peopleOnly = () => Boolean(tasks.get(activeChat)?.people_only);
   const guestAgent = id => Boolean(tasks.get(id)?.guest_agent);
   const canMentionAgent = () => !peopleOnly() && (!textOnly || guestAgent(activeChat));
-  const chatOnly = () => desktopFolders && root?.session ? root.session.project_root === '/no-files' : mode.model_only;
-  const hasFiles = () => (!textOnly || Boolean(tasks.get(activeChat)?.guest_files)) && (!mode.model_only || desktopFolders);
+  const projectRoot = () => root?.session.project_root || tasks.get(activeChat)?.project_root;
+  const chatOnly = () => projectRoot() === '/no-files' || (mode.model_only && (!desktopFolders || !projectRoot()));
+  const hasChatFiles = () => !chatOnly() && (!textOnly || Boolean(tasks.get(activeChat)?.guest_files));
+  const canListProjects = () => !textOnly && (mode.desktop ? mode.sandbox : hosted?.project_folders);
+  const hasFiles = () => !live || (browsingContext === 'chat' ? hasChatFiles() : canListProjects());
   // Restricted listings omit the host path. Scope their tabs to the chat even
   // when a later workflow snapshot includes a directory name.
   const fileScope = session => textOnly ? session.session_id : session.project_root;
-  const canListProjects = !textOnly && hasFiles() && (mode.desktop ? mode.sandbox : hosted?.project_folders);
   function browserBase() {
     if (!live || textOnly) return '/';
     const directory = (browsingContext === 'chat' && root?.session.project_root) || mode.project_root || '/';
@@ -677,22 +679,22 @@ async function start() {
     if (!live) return {entries:recordedEntries(prefix)};
     const path = prefix.replace(/\/$/,'');
     const query = new URLSearchParams({path,after});
-    if (browsingContext !== 'chat' && canListProjects) {
+    if (browsingContext !== 'chat' && canListProjects()) {
       const result = await live.json('/projects?'+query);
       return {entries:result.folders.map(name => name+'/'),next:result.after};
     }
-    if (browsingContext !== 'chat' || !hasFiles() || chatOnly() || !root?.workspaceReady)
+    if (browsingContext !== 'chat' || !hasChatFiles() || !root?.workspaceReady)
       throw new Error('This folder is unavailable.');
     const {entries,more} = await live.json('/sessions/'+root.session.session_id+'/directory?'+query);
     return {entries,next:more && entries.at(-1)};
   }
   function browserHome() {
     if (live) $('workspace-scope').hidden = !hasFiles();
-    const available = hasFiles() && (browsingContext === 'chat' ? !chatOnly() : !live || canListProjects);
+    const available = hasFiles();
     $('file-location').hidden = $('browser-home').querySelector('[data-page=files]').hidden = !available;
     const hint = $('browser-empty');
     hint.hidden = available;
-    if (!available) hint.textContent = guest ? 'This chat has no shared folder.' : chatOnly()
+    if (!available) hint.textContent = guest ? 'This chat has no shared folder.' : browsingContext === 'chat' && chatOnly()
       ? 'This chat has no files. Choose a folder when starting a new chat to use tools.'
       : textOnly ? 'Files are unavailable for this chat.' : 'Start a chat in your chosen folder to browse its files.';
   }
@@ -701,13 +703,14 @@ async function start() {
     const side = $('browser-panel');
     ++folderRequest;
     browserHome();
-    const isFolder = page.kind === 'files' && (!page.path || page.path.endsWith('/'));
+    const available = hasFiles();
+    const isFolder = available && page.kind === 'files' && (!page.path || page.path.endsWith('/'));
     $('upload-file').hidden = !live || !isFolder || textOnly || browsingContext !== 'chat';
     const projects = live && browsingContext !== 'chat';
     if (projects) {
       closeFile(); $('details-body').hidden = $('graph-panel').hidden = true;
       side.replaceChildren(); side.hidden = page.kind === 'home';
-      if (page.kind === 'files' && canListProjects) void showWorkspaceFolders(side,page.path.replace(/^\/+|\/+$/g,''));
+      if (page.kind === 'files' && available) void showWorkspaceFolders(side,page.path.replace(/^\/+|\/+$/g,''));
       else if (!side.hidden) side.append(element('p','Open a chat to use this tool.'));
       return;
     }
@@ -716,7 +719,7 @@ async function start() {
     side.hidden = ['home','files','graph'].includes(page.kind);
     side.replaceChildren();
     $('details-body').hidden = !isFolder;
-    if (page.kind === 'files') {
+    if (page.kind === 'files' && available) {
       const path = page.path;
       if (isFolder) {
         const previous = folder;
@@ -735,10 +738,10 @@ async function start() {
       }
     } else if (page.kind === 'graph') {
       if (live && root?.workspaceReady && !directContact) void refreshWorkflow(root);
-    } else if (page.kind === 'matches') {
+    } else if (page.kind === 'matches' && available) {
       side.append(element('h3','Matching files'),...page.paths.map(path => browser.link(path.slice(browserBase().length),path)));
     } else if (page.kind === 'terminal') {
-      if (live && !textOnly && root && !directContact) terminals.show(page,side);
+      if (live && !textOnly && hasChatFiles() && root && !directContact) terminals.show(page,side);
     }
   }, {dispose:page => terminals.close(page),allowWorkspaceTools:hasFiles,base:browserBase,directory:browserDirectory});
 
@@ -772,7 +775,7 @@ async function start() {
     $('file-status').textContent = ''; $('file-pages').hidden = true;
   }
   function fileTabsKey(task) {
-    if (!hosted || clearedWorkspaceDrafts || !task || !hasFiles() || chatOnly()) return null;
+    if (!hosted || clearedWorkspaceDrafts || !task || !hasChatFiles()) return null;
     const id = task.session.session_id;
     return fileTabsPrefix+JSON.stringify([hostedScope,accountId,id]);
   }
@@ -807,7 +810,7 @@ async function start() {
     if (graph) browser.openGraph();
   }
   async function loadFiles(force = false) {
-    if (!hasFiles() || chatOnly() || browsingContext !== 'chat' || !live || !root?.workspaceReady) return;
+    if (browsingContext !== 'chat' || !hasChatFiles() || !live || !root?.workspaceReady) return;
     const id = root.session.session_id;
     const directory = fileScope(root.session) || mode.project_root;
     if (!directory) return;
@@ -927,7 +930,6 @@ async function start() {
     const accountClient = liveClient(null, () => location.reload(), '', hosted?.account.subject);
     const owner = !current.host_folders && current.owner === hosted.account.subject;
     workspaceActions = bindSpaces(current, () => hosted.spaces, name => accountClient.json('/api/spaces', {name}), {
-      guestFiles:mode.sandbox,
       invite:owner && !hosted.device && !localDesign && (id => accountClient.json('/api/spaces/'+current.id+'/chats/'+id+'/invite', {})),
       deviceShare:owner && hosted.device && ((action, body) =>
         accountClient.json('/device/spaces/'+current.id+'/'+action, body)),
@@ -1556,7 +1558,17 @@ async function start() {
       const previousSize = sessions.size;
       const oldBranch = selected?.branch;
       const oldName = selected?.name;
+      const hadFiles = hasChatFiles();
       mergeWorkflow(inspection.nodes);
+      if (hadFiles !== hasChatFiles()) {
+        if (browsingContext === 'chat') {
+          resetFileListing();
+          resetBrowserFolder(task);
+          renderTrays();
+        }
+        renderHeader();
+        renderPeople();
+      }
       if (sessions.size !== previousSize) void watchTask();
       drawTaskSummary();
       drawModel();
@@ -2193,7 +2205,7 @@ async function start() {
   $('invite-members').onclick = () => {
     $('task-people').open = false;
     const id = activeChat;
-    if (id) workspaceActions?.invite?.({title:chatTitle(id), agent:!peopleOnly(), resolve:() => id});
+    if (id) workspaceActions?.invite?.({title:chatTitle(id), agent:!peopleOnly(), guestFiles:mode.sandbox && !chatOnly(), resolve:() => id});
   };
   $('dm-members').onclick = event => {
     const ids = [...new Set([state.name,directContact].filter(Boolean))];

@@ -7414,7 +7414,7 @@
   "info": {
     "description": "Public HTTP and SSE API for Belltower clients.",
     "title": "Belltower Server API",
-    "version": "0.1.30"
+    "version": "0.1.31"
   },
   "openapi": "3.1.0",
   "paths": {
