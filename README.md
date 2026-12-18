@@ -12,7 +12,7 @@ Belltower is an open-source Rust harness built around a **session trace**. It re
 
 Already running Belltower? [Check the upgrade steps](docs/install.md#upgrading-an-existing-installation) before replacing a host with saved chats.
 
-**Mac app v0.1.29** · macOS 13 or later · [Download for Apple silicon](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.29/Belltower-Apple-silicon-notarized.zip) · [Download for Intel](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.29/Belltower-Intel-notarized.zip) · [GitHub release and checksums](https://github.com/sbooeshaghi/belltower/releases/tag/v0.1.29)
+**Mac app v0.1.32** · macOS 13 or later · [Download for Apple silicon](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.32/Belltower-Apple-silicon-notarized.zip) · [Download for Intel](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.32/Belltower-Intel-notarized.zip) · [GitHub release and checksums](https://github.com/sbooeshaghi/belltower/releases/tag/v0.1.32)
 
 Find your chip in **Apple menu → About This Mac**. Open the matching ZIP, drag **Belltower.app** into **Applications**, and open it. Both downloads are signed with Developer ID and notarized by Apple.
 
