@@ -257,7 +257,7 @@ fn container_setup_requires_private_state_and_the_original_engine() {
     fs::write(f.state.join("desktop-engine"), "other").unwrap();
     failure(
         f.cmd("headless-containers").output().unwrap(),
-        "original Docker",
+        "original host connection",
     );
     fs::set_permissions(&f.state, fs::Permissions::from_mode(0o755)).unwrap();
     failure(f.cmd("headless-containers").output().unwrap(), "private");
@@ -309,7 +309,7 @@ fn desktop_start_and_stop_report_docker_errors_and_engine_mismatch() {
     for action in ["start", "stop"] {
         failure(
             f.cmd(action).env("ENGINE_ID", "other").output().unwrap(),
-            "original Docker engine",
+            "original host connection",
         );
     }
 }
