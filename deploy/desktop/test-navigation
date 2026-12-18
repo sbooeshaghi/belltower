@@ -9,11 +9,27 @@ if [ "${1:-}" = --dev ]; then
   root=$(cd "$here/../.." && pwd)
   set -- "$out/Preview.app"
   mkdir -p "$1/Contents/MacOS" "$1/Contents/Resources"
-  ln -s "$root/target/debug/bt-server" "$1/Contents/MacOS/bt-server"
+  ln -s "${BT_SERVER_BIN:-$root/target/debug/bt-server}" "$1/Contents/MacOS/bt-server"
   ln -s "$root/data" "$1/Contents/Resources/data"
 fi
 xcrun clang -fobjc-arc -mmacosx-version-min=13.0 -framework Cocoa -framework WebKit -framework Security -framework UserNotifications \
-  "$here/macos/navigation_test.m" "$here/macos/WorkspaceDirectory.m" "$here/macos/CommandLineTools.m" -o "$out/test"
+  "$here/macos/SatherDock.m" "$here/macos/navigation_test.m" "$here/macos/WorkspaceDirectory.m" "$here/macos/CommandLineTools.m" -o "$out/test"
+art="$here/../../crates/bt-web/src/workspace/sather"
+if [ "$dev" = 0 ] && [ "$#" -gt 0 ]; then
+  resources="$1/Contents/Resources"
+  for file in "$art"/*.svg "$here"/macos/Sather/*.md "$here"/macos/Sather/*.txt; do
+    cmp "$file" "$resources/Sather/${file##*/}"
+  done
+  cmp "$here/macos/Sather/Sather-Light.wav" "$resources/Sather-Light.wav"
+  cmp "$here/macos/AppIcon.icns" "$resources/AppIcon.icns"
+else
+  resources="$out/Resources"
+  mkdir -p "$resources"
+  ln -s "$art" "$resources/Sather"
+fi
+xcrun clang -fobjc-arc -mmacosx-version-min=13.0 -framework Cocoa \
+  "$here/macos/SatherDock.m" "$here/macos/sather_test.m" -o "$out/sather"
+"$out/sather" "$resources" "$out/preview.png"
 env -i PATH="$PATH" HOME="$out" TMPDIR="$TMPDIR" BELLTOWER_WEB_DEV="$dev" BELLTOWER_AUTH_STORE=file BELLTOWER_TRUSTED_NATIVE=1 \
   BELLTOWER_ACCOUNT_ORIGIN="${BELLTOWER_ACCOUNT_ORIGIN:?use the with_account.py fixture}" \
   BELLTOWER_ACCOUNT_CA_FILE="$BELLTOWER_ACCOUNT_CA_FILE" BELLTOWER_ACCOUNT_DIR="$BELLTOWER_ACCOUNT_DIR" \

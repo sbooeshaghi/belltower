@@ -2,7 +2,16 @@
 # Exercise the exact host-side executables shipped in this architecture's archive.
 set -eu
 bundle=$(cd "$1" && pwd)
-for bin in belltower bt-server bt-tui bt-record belltower-host/hostctl; do
+worker="$bundle/belltower-host/worker"
+test -x "$worker/bt-workspace"
+test ! -L "$worker"
+test ! -L "$worker/bt-workspace"
+extra=$(find "$worker" -mindepth 1 ! -path "$worker/bt-workspace" -print -quit)
+if [ -n "$extra" ]; then
+    echo "Unexpected file in packaged worker directory: $extra" >&2
+    exit 1
+fi
+for bin in belltower bt-server bt-tui bt-record belltower-host/hostctl belltower-host/worker/bt-workspace; do
     elf=$(LC_ALL=C readelf --wide --program-headers --dynamic "$bundle/$bin")
     if printf '%s\n' "$elf" | grep -E '^[[:space:]]*INTERP[[:space:]]|\(NEEDED\)'; then
         echo "$bin requires a system ELF interpreter or shared library" >&2

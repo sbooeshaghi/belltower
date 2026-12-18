@@ -463,9 +463,9 @@ export function newChatComposer({hosted, personal, modelOnly=false, hostFolders=
   find('new-isolated').hidden = !sandbox;
   find('new-isolated').onclick = () => { chooseFolder(null); projectDialog.close(); field.focus(); };
   if (textOnly) projectDialog.querySelector('[role=status]').textContent = 'This chat is for messages only. Choose a shared folder to work with files.';
-  else if (modelOnly) projectDialog.querySelector('[role=status]').textContent = personal
-    ? 'Isolation is unavailable. Choose a private Mac folder for tools, or chat without files.'
-    : 'Isolation is unavailable. Choose a private host folder for tools, or chat without files.';
+  else if (modelOnly) projectDialog.querySelector('[role=status]').textContent = localFolder
+    ? 'Couldn’t prepare an isolated folder. Choose a private Mac folder, or chat without files.'
+    : 'Couldn’t prepare an isolated folder. You can still chat without files.';
   find('draft-clear-folder').onclick = () => { chooseFolder(null); field.focus(); };
   find('draft-project').onclick = () => openProject(native ? '' : project || '', find('draft-project'));
   find('local-folder').onclick = async () => {

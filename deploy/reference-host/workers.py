@@ -8,13 +8,38 @@ import socket
 import sqlite3
 import subprocess
 import uuid
-from contextlib import closing
+from contextlib import contextmanager
 from pathlib import Path
 
+from store import read_journal
 from workspace_network import start_worker
 
 REPO = Path(__file__).resolve().parents[2]
 MESSAGES = "messages"
+
+
+@contextmanager
+def removal_claim(folder):
+    """Fence the controller and every NFS reader until the folder is retired."""
+    import fcntl
+
+    if folder.is_symlink():
+        raise OSError("Invalid workspace folder.")
+    if not folder.exists():
+        yield
+        return
+    fd = os.open(folder / "journal.sqlite.controller.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "r+b") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # Same atomic namespace as store._node_claim and bt-session. Never
+        # replace a live or orphaned boot claim, even on local-only NFS locks.
+        link = folder / "journal.sqlite.node"
+        try:
+            link.symlink_to("bt-removing")
+        except FileExistsError:
+            if os.readlink(link) != "bt-removing":
+                raise OSError("The workspace journal is still claimed.") from None
+        yield
 
 
 def directory_ready(db, *, activity=False):
@@ -78,7 +103,7 @@ class Workers:
         database = self.root / str(uuid.UUID(space)) / "journal.sqlite"
         if not database.is_file():
             return []
-        with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        with read_journal(database) as db:
             db.row_factory = sqlite3.Row
             if not directory_ready(db):
                 return []
@@ -116,7 +141,7 @@ class Workers:
         database = self.root / MESSAGES / "journal.sqlite"
         if not roots or not database.is_file():
             return []
-        with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        with read_journal(database) as db:
             # A new controller may still be initializing the journal.
             if not directory_ready(db, activity=True):
                 return []
@@ -136,6 +161,9 @@ class Workers:
             return await self._open(MESSAGES)
         except (OSError, RuntimeError, ValueError) as error:
             raise WorkspaceStartError("The host could not open its message journal.") from error
+
+    def managed_state(self, space):
+        return None
 
     async def _container(self, space):
         container = "bt-space-" + space
@@ -185,14 +213,19 @@ class Workers:
                 return current[1:]
             folder = self.root / space
             folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+            state = None if space == MESSAGES else self.managed_state(space)
             if space == MESSAGES:
                 config = folder / "config"
                 config.mkdir(mode=0o700, exist_ok=True)
                 args = ["--messages-only"]
             else:
                 config = self.controller_config(space)
-                args = ["--web", *self.controller_connection_args(), "--workspace-container",
-                        await self._container(space)]
+                args = ["--web", *self.controller_connection_args()]
+                if state is None:
+                    args.extend(["--workspace-container", await self._container(space)])
+                else:
+                    state.mkdir(mode=0o700, exist_ok=True)
+                    args.extend(["--isolated-state", str(state)])
             # A native trace freezes uncompressed evidence before packing the ZIP.
             # Keep controller scratch on the site's private disk, outside /workspace.
             scratch = folder / "tmp"
@@ -232,7 +265,8 @@ class Workers:
                     stderr=log,
                 )
             try:
-                for _ in range(100):
+                # The first managed launch can fetch and verify the site launcher.
+                for _ in range(600 if state is not None else 100):
                     if proc.returncode is not None:
                         break
                     try:
@@ -264,24 +298,37 @@ class Workers:
             if current and current[0].returncode is None:
                 current[0].terminate()
                 await current[0].wait()
-            name = "bt-space-" + space
-            for kind, resource in (("container", name), ("volume", name + "-files")):
-                # An empty, successful list also covers a workspace closed before first use.
-                proc = await asyncio.create_subprocess_exec(
-                    "docker", kind, "ls", *(["-a"] if kind == "container" else []),
-                    "--format", "{{.Names}}" if kind == "container" else "{{.Name}}",
-                    stdout=asyncio.subprocess.PIPE,
-                )
-                output, _ = await proc.communicate()
-                if proc.returncode:
-                    raise RuntimeError("Cannot list workspace resources.")
-                if resource in output.decode().splitlines():
-                    args = ["-f"] if kind == "container" else []
-                    if await self.docker(kind, "rm", *args, resource):
-                        raise RuntimeError("Workspace cleanup needs to be retried.")
             folder = self.root / space
-            if folder.exists():
-                await asyncio.to_thread(shutil.rmtree, folder)
+            retired = self.root / (".removing-" + space)
+            # Once renamed, controller shutdown and external resource removal
+            # have succeeded. A partial rmtree may already have removed the pin.
+            if not retired.exists():
+                with removal_claim(folder):
+                    if self.managed_state(space) is None:
+                        await self._remove_container(space)
+                    if not folder.exists():
+                        return
+                    folder.rename(retired)
+            elif folder.exists():
+                raise OSError("Workspace removal conflicts with an existing folder.")
+            await asyncio.to_thread(shutil.rmtree, retired)
+
+    async def _remove_container(self, space):
+        name = "bt-space-" + space
+        for kind, resource in (("container", name), ("volume", name + "-files")):
+            # An empty, successful list also covers a workspace closed before first use.
+            proc = await asyncio.create_subprocess_exec(
+                "docker", kind, "ls", *(["-a"] if kind == "container" else []),
+                "--format", "{{.Names}}" if kind == "container" else "{{.Name}}",
+                stdout=asyncio.subprocess.PIPE,
+            )
+            output, _ = await proc.communicate()
+            if proc.returncode:
+                raise RuntimeError("Cannot list workspace resources.")
+            if resource in output.decode().splitlines():
+                args = ["-f"] if kind == "container" else []
+                if await self.docker(kind, "rm", *args, resource):
+                    raise RuntimeError("Workspace cleanup needs to be retried.")
 
     async def close(self):
         await asyncio.gather(*self.starting.values(), return_exceptions=True)

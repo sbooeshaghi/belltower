@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="16" height="16" viewBox="0 0 16 16" fill="#fff8e9" role="img">
+  <title>Belltower · Sather Tower</title>
+  <rect id="tile" width="16" height="16" rx="3.5" fill="#a94d36"/>
+  <g id="tower">
+    <path d="M8 1 10.5 5H12V16H4V5H5.5Z"/>
+    <rect x="5" y="7" width="1" height="3" fill="#a94d36"/>
+    <rect x="7" y="7" width="2" height="3" fill="#a94d36"/>
+    <rect x="10" y="7" width="1" height="3" fill="#a94d36"/>
+    <circle cx="8" cy="13" r="2" fill="#a94d36"/>
+    <circle cx="8" cy="13" r="1"/>
+  </g>
+</svg>

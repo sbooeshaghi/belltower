@@ -1,9 +1,11 @@
 """Expose the existing private server to its owner and isolate additional workspaces."""
 import asyncio
 import json
+import logging
 import os
-import threading
 import subprocess
+import sys
+import threading
 import time
 import tomllib
 from pathlib import Path
@@ -13,10 +15,35 @@ from aiohttp import web
 from workers import Workers
 
 
+def engine_bound(state):
+    return (state / "desktop-engine").exists() or (state / "container-socket").exists()
+
+
+def managed_isolation(server, state):
+    # Existing volumes must stay on their original engine, even after a site change.
+    if sys.platform != "linux":
+        return False
+    if engine_bound(state):
+        if "LSB_JOBID" in os.environ or "LSF_ENVDIR" in os.environ:
+            raise ValueError("Reopen isolated folders on their original host.")
+    else:
+        try:
+            result = subprocess.check_output([server, "--isolation-probe"], timeout=60, text=True).strip()
+        except subprocess.TimeoutExpired:
+            raise ValueError("This host timed out checking isolated folders.") from None
+        if result == "managed":
+            return True
+        if result != "engine":
+            raise ValueError("Unexpected isolation probe response.")
+    if any(state.glob("????????-????-????-????-????????????/isolation")):
+        raise ValueError("This host cannot open its existing isolated folders.")
+    return False
+
+
 def check_containers(state):
     path = state / "container-socket"
     if not path.exists():
-        raise web.HTTPConflict(text="Shared containers are prepared when you create one.")
+        raise web.HTTPConflict(text="Isolated folders are prepared when you create one.")
     # All container subprocesses on this gateway must keep using the engine that owns the volumes.
     os.environ.pop("DOCKER_CONTEXT", None)
     os.environ["DOCKER_HOST"] = "unix://" + path.read_text()
@@ -24,9 +51,9 @@ def check_containers(state):
         engine = subprocess.check_output(["docker", "info", "--format", "{{.ID}}"],
                                          stderr=subprocess.DEVNULL, timeout=8, text=True).strip()
     except (OSError, subprocess.SubprocessError):
-        raise web.HTTPServiceUnavailable(text="This host is online. Check that its Docker engine is running and accessible to the Belltower service account.") from None
+        raise web.HTTPServiceUnavailable(text="This host is online but cannot open isolated folders. Check the host service and retry.") from None
     if engine != (state / "desktop-engine").read_text():
-        raise web.HTTPConflict(text="Select the Docker engine that owns these files.")
+        raise web.HTTPConflict(text="Restore the original storage for these isolated folders.")
 
 
 class LinuxWorkspaces(Workers):
@@ -39,7 +66,7 @@ class LinuxWorkspaces(Workers):
         self.host_folders = store.host_folders(owner) if resources else None
         self.resources = resources
         self.setup_lock = threading.Lock()
-        self.prepared = False
+        self.managed = None
         self.home = str(Path.home().resolve())
         self.project_base = str(self.root / "files")
         self.catalog_lock = asyncio.Lock()
@@ -77,28 +104,50 @@ class LinuxWorkspaces(Workers):
         # Only the first shared folder needs an image check. This runs off the
         # event loop, never as part of a presence poll or a private chat read.
         with self.setup_lock:
-            if not self.prepared and self.resources:
-                try:
+            if self.managed:
+                return
+            try:
+                if self.managed is None and self.resources:
+                    if managed_isolation(self.server, self.root):
+                        self.managed = True
+                        return
                     output = subprocess.check_output(
                         [self.resources / "hostctl", "headless-containers", self.resources, self.root],
                         timeout=900, text=True,
                     )
                     endpoint = json.loads(output)
                     os.environ["PATH"] = str(Path(endpoint["bin"]).parent) + os.pathsep + os.environ["PATH"]
-                except (OSError, subprocess.SubprocessError, ValueError, KeyError):
-                    raise web.HTTPServiceUnavailable(
-                        text="This host couldn’t prepare an isolated folder. Retry or use another host."
-                    ) from None
-            check_containers(self.root)
-            self.prepared = True
+                check_containers(self.root)
+            except (OSError, subprocess.SubprocessError, ValueError, KeyError, web.HTTPException) as error:
+                if not self.resources and isinstance(error, web.HTTPConflict):
+                    raise
+                logging.exception("Shared folder setup failed")
+                raise web.HTTPServiceUnavailable(
+                    text="This host couldn’t prepare an isolated folder. Retry or use another host."
+                ) from None
+            self.managed = False
             self.last_engine_check = time.monotonic()
+
+    def managed_state(self, space):
+        folder = self.root / space
+        state = folder / "isolation"
+        if self.managed is None or state.is_symlink() or folder.is_symlink():
+            raise RuntimeError("Invalid isolated folder.")
+        if self.managed:
+            missing_pin = (folder / "journal.sqlite").exists() and not (state / "managed.json").is_file()
+            if engine_bound(self.root) or missing_pin:
+                raise RuntimeError("This host cannot open the original folder.")
+            return state.absolute()
+        if state.exists():
+            raise RuntimeError("This host cannot open the original folder.")
+        return None
 
     async def get(self, space):
         if space in (self.personal, self.host_folders):
             url = self.native_url + ("/native" if space == self.host_folders else "")
             return url, (self.root / "server.token").read_text().strip()
         async with self.engine_lock:
-            if time.monotonic() - self.last_engine_check > 2:
+            if self.managed is None or (not self.managed and time.monotonic() - self.last_engine_check > 2):
                 await asyncio.to_thread(self.check_containers)
         return await super().get(space)
 

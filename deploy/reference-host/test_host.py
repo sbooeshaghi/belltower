@@ -87,6 +87,16 @@ class HostedCase(unittest.IsolatedAsyncioTestCase):
 
 
 class HostedTests(HostedCase):
+    async def test_sign_in_and_trace_viewer_use_shared_sather_assets(self):
+        sign_in = await self.client.get("/workspace")
+        self.assertIn('src="/workspace/sather/clock.mjs"', await sign_in.text())
+        for prefix in ("/workspace/sather/", "/viewer/sather/"):
+            for name, mime in (("Sather-16.svg", "image/svg+xml"), ("clock.mjs", "text/javascript")):
+                response = await self.client.get(prefix + name)
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.content_type, mime)
+            self.assertEqual((await self.client.get(prefix + "unknown.svg")).status, 404)
+
     async def test_only_host_owner_controls_storage_even_in_another_members_folder(self):
         def sign_in(subject):
             return {"Cookie": COOKIE + "=" + self.store.login(subject, subject),
@@ -211,6 +221,16 @@ class HostedTests(HostedCase):
         self.provider_routes["POST", f"/sessions/{root}/chat"] = message
         self.provider_routes["POST", f"/sessions/{root}/message"] = message
         with patch.object(self.app["workers"], "get", return_value=(self.issuer, "fixture")):
+            async def chats(request):
+                self.assertEqual(request.query["activity_for"], "Guest")
+                return web.json_response({"sessions": sessions, "incoming": {root:13, hidden:14},
+                                          "agent_replies": {root:13, hidden:14}})
+            self.provider_routes["GET", "/chats"] = chats
+            listing_response = await self.client.get(path+"chats?activity_for=Owner", headers=guest)
+            activity = await listing_response.json()
+            self.assertEqual(activity["incoming"], {root:13})
+            self.assertEqual(activity["agent_replies"], {root:13})
+
             async def listing(request):
                 return web.json_response({"entries":["sample.csv"], "more":False})
             async def preview_file(request):
@@ -539,6 +559,35 @@ class HostedTests(HostedCase):
             self.assertFalse(workers.active)
             self.assertEqual(path.read_bytes(), before)
 
+    async def test_directory_recovers_a_dormant_message_wal_without_opening_project_files(self):
+        headers = {"Cookie": COOKIE + "=" + self.store.login("owner", "Owner"), "X-Belltower-Workspace": "1"}
+        space = self.store.create("owner", "Lab")
+        direct = self.store.reserve_direct("owner", "owner")
+        self.store.direct_root(space, "owner", "owner", register=direct)
+        workers = self.app["workers"]
+        path = workers.root / "messages/journal.sqlite"
+        path.parent.mkdir()
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.executescript("""
+                CREATE TABLE rows(session_id, updated_at, empty);
+                CREATE VIEW host_chat_directory AS SELECT * FROM rows;
+                CREATE VIEW host_message_activity AS SELECT session_id, 2 AS seq_id, 'owner' AS participant FROM rows;
+            """)
+            db.execute("INSERT INTO rows VALUES (?, 'today', 0)", (direct,))
+
+        async def recover():
+            with closing(sqlite3.connect(path)) as db:
+                self.assertEqual(db.execute("PRAGMA journal_mode=DELETE").fetchone()[0], "delete")
+
+        with patch("store._on_nfs", return_value=True), patch.object(workers, "messages", side_effect=recover) as start, \
+                patch.object(workers, "get", side_effect=AssertionError("opened a project")):
+            for _ in range(2):
+                response = await self.client.get(f"/w/{space}/chats?view=directory", headers=headers)
+                self.assertEqual(response.status, 200)
+                self.assertEqual((await response.json())["direct_updated"], {"owner": "today"})
+            start.assert_awaited_once()
+
     async def test_sidebar_directory_only_reads_visible_conversation_metadata(self):
         def headers(subject):
             return {"Cookie": COOKIE + "=" + self.store.login(subject, subject), "X-Belltower-Workspace": "1"}
@@ -802,6 +851,46 @@ class HostedTests(HostedCase):
             self.assertCountEqual(self.store.pending_removals(), [first, second])
             await gateway.clean_pending_removals(self.app)
             self.assertFalse(self.store.pending_removals())
+
+    async def test_shared_lookup_storage_failure_is_retryable(self):
+        path = "/w/" + str(uuid.uuid4()) + "/chats"
+        busy = sqlite3.OperationalError("private diagnostic")
+        busy.sqlite_errorcode = sqlite3.SQLITE_BUSY
+        for error in (OSError("foreign claim at private path"), busy):
+            with patch.object(self.store, "shared", side_effect=error):
+                response = await self.client.get(path)
+                self.assertEqual(response.status, 503)
+                self.assertNotIn(str(error), await response.text())
+
+    async def test_pending_removal_respects_controller_and_node_claims(self):
+        import fcntl
+
+        self.store.login(OWNER, OWNER)
+        space = self.store.create(OWNER, "Isolated lab")
+        self.store.delete_space(space, OWNER)
+        folder = self.base / space
+        folder.mkdir()
+        journal = folder / "journal.sqlite"
+        journal.write_bytes(b"evidence")
+        claim = folder / "journal.sqlite.node"
+        workers = self.app["workers"]
+        with patch.object(workers, "_remove_container") as remove:
+            with (folder / "journal.sqlite.controller.lock").open("wb") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                await gateway.clean_pending_removals(self.app)
+                self.assertIn(space, self.store.pending_removals())
+            owner = "bt-boot-" + str(uuid.uuid4())
+            claim.symlink_to(owner)
+            await gateway.clean_pending_removals(self.app)
+            self.assertEqual(os.readlink(claim), owner)
+            self.assertEqual(journal.read_bytes(), b"evidence")
+            self.assertIn(space, self.store.pending_removals())
+            remove.assert_not_called()
+            claim.unlink()
+            await gateway.clean_pending_removals(self.app)
+            remove.assert_awaited_once_with(space)
+            self.assertFalse(folder.exists())
+            self.assertNotIn(space, self.store.pending_removals())
 
     async def test_workspace_cleanup_can_retry_after_its_container_is_removed(self):
         workers = self.app["workers"]

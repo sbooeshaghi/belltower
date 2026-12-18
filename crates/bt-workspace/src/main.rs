@@ -13,7 +13,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("expected --project . in the selected workspace folder".into());
     }
     let root = Utf8PathBuf::try_from(std::env::current_dir()?)?;
-    if !root.starts_with(CONTAINER_ROOT) {
+    // Only the controller constructs argv. User requests arrive on stdin.
+    let mut args = args.peekable();
+    let mount = if args.peek().is_some_and(|s| s == "--root") {
+        args.next();
+        Utf8PathBuf::from(args.next().ok_or("missing isolation root")?)
+    } else {
+        Utf8PathBuf::from(CONTAINER_ROOT)
+    };
+    if !mount.is_absolute() || mount.parent().is_none() || !root.starts_with(&mount) {
         return Err("project is outside the workspace".into());
     }
     let root = root.as_path();

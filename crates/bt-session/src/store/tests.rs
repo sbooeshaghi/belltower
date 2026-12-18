@@ -215,7 +215,9 @@ fn incoming_heads_use_committed_messages_from_other_speakers_and_visible_agent_r
         store.chat_activity(&lin).unwrap().incoming[&session.session_id],
         peer
     );
+    assert!(store.chat_activity(&lin).unwrap().agent_replies.is_empty());
     let reply = append(&mut store, Message::text(Role::Assistant, "Finished"));
+    assert!(store.chat_activity(&lin).unwrap().agent_replies.is_empty());
     assert_eq!(
         store.chat_activity(&lin).unwrap().incoming[&session.session_id],
         reply
@@ -297,12 +299,9 @@ fn only_a_completed_turn_advances_the_incoming_reply_past_progress_and_tools() {
     store.create_session(&session, &branch).unwrap();
     let reader = "Lin".to_owned().try_into().unwrap();
     let head = |store: &SqliteSessionStore| {
-        store
-            .chat_activity(&reader)
-            .unwrap()
-            .incoming
-            .get(&session.session_id)
-            .copied()
+        let activity = store.chat_activity(&reader).unwrap();
+        assert_eq!(activity.agent_replies, activity.incoming);
+        activity.incoming.get(&session.session_id).copied()
     };
     let mut expected = None;
     for status in [
@@ -351,6 +350,42 @@ fn only_a_completed_turn_advances_the_incoming_reply_past_progress_and_tools() {
         }
         assert_eq!(head(&store), expected);
     }
+}
+
+#[test]
+fn child_replies_and_progress_before_a_final_tool_result_are_quiet() {
+    let mut store = SqliteSessionStore::open_in_memory().unwrap();
+    let (parent, branch) = sample_session();
+    let child = child_session(&parent, &branch);
+    for (session, branch) in [(parent, branch), child] {
+        store.create_session(&session, &branch).unwrap();
+        let turn = TurnId::new();
+        store
+            .append_event(&turn_started_event(&session, &branch, turn))
+            .unwrap();
+        let message = |role| {
+            EventEnvelope::new(
+                session.session_id,
+                branch.branch_id,
+                SpanKind::Agent,
+                EventPayload::MessageAppended {
+                    message: Message::text(role, "Details"),
+                },
+            )
+            .with_turn_id(turn)
+        };
+        store.append_event(&message(Role::Assistant)).unwrap();
+        if session.parent_session_id.is_none() {
+            store.append_event(&message(Role::Tool)).unwrap();
+        }
+        store
+            .append_event(&turn_finished_event(&session, &branch, turn))
+            .unwrap();
+    }
+    let reader = "Lin".to_owned().try_into().unwrap();
+    let activity = store.chat_activity(&reader).unwrap();
+    assert!(activity.incoming.is_empty());
+    assert!(activity.agent_replies.is_empty());
 }
 
 fn queued_message_event(
@@ -3707,6 +3742,93 @@ fn published_journal_reopens_with_pending_work_and_settings_intact() {
             .unwrap(),
         2
     );
+}
+
+#[test]
+#[ignore = "requires BT_NFS_TEST_DIR on a writable NFS mount"]
+fn nfs_session_journal() {
+    let root = std::env::var_os("BT_NFS_TEST_DIR").expect("set BT_NFS_TEST_DIR");
+    let dir = tempfile::tempdir_in(root).unwrap();
+    let path = dir.path().join("session.sqlite");
+    let open = || {
+        let store = SqliteSessionStore::open_for_controller(&path).unwrap();
+        let db = &store.connection;
+        let mode: String = db
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(mode, "delete", "expected an NFS mount");
+        let sync: i64 = db
+            .query_row("PRAGMA synchronous", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(sync, 2);
+        let integrity: String = db
+            .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(integrity, "ok");
+        store
+    };
+    let mut store = open();
+    assert!(matches!(
+        SqliteSessionStore::open_for_controller(&path),
+        Err(BelltowerError::JournalInUse(_))
+    ));
+    let (session, branch) = sample_session();
+    store.create_session(&session, &branch).unwrap();
+
+    // Reproduce an older controller that left committed data only in its WAL.
+    let db = &store.connection;
+    let mode: String = db
+        .query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(mode, "wal");
+    db.set_db_config(
+        rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+        true,
+    )
+    .unwrap();
+    let message = |role, text: &str| {
+        EventEnvelope::new(
+            session.session_id,
+            branch.branch_id,
+            SpanKind::Session,
+            EventPayload::MessageAppended {
+                message: Message::text(role, text),
+            },
+        )
+    };
+    let request = message(Role::User, "Committed in WAL");
+    let first = store.append_event(&request).unwrap();
+    drop(store);
+    assert!(
+        dir.path()
+            .join("session.sqlite-wal")
+            .metadata()
+            .unwrap()
+            .len()
+            > 32
+    );
+
+    let mut store = open();
+    let reply = message(Role::Assistant, "Committed in rollback mode");
+    let second = store.append_event(&reply).unwrap();
+    assert!(second > first);
+    drop(store);
+
+    let reopened = open();
+    let reader = reopened.independent_reader().unwrap().unwrap();
+    drop(reopened);
+    let claim = dir.path().join("session.sqlite.node");
+    assert!(claim.is_symlink());
+    for (event, sequence) in [(request, first), (reply, second)] {
+        let saved = reader
+            .load_event(session.session_id, event.event_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.seq_id, Some(sequence));
+        assert_eq!(saved.payload, event.payload);
+    }
+    drop(reader);
+    assert!(!claim.is_symlink());
 }
 
 #[test]
@@ -9151,7 +9273,7 @@ fn execution_window_reads_only_selected_turns_after_upgrade() {
             ],
         )
         .unwrap();
-    crate::apply_migrations(&store.connection).unwrap();
+    crate::migration::migrate_claimed(&store.connection, store.node_claim.as_deref()).unwrap();
     let restored = store.load_execution_window(sid, 1).unwrap();
     assert_eq!(restored.events, selected);
     assert_eq!(restored.event_counts, before.event_counts);

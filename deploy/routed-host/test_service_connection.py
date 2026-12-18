@@ -243,7 +243,9 @@ class ServiceConnectionTest(unittest.IsolatedAsyncioTestCase):
                     if enable.returncode:
                         log = state / "host-setup.log"
                         self.fail(err.decode() + (log.read_text()[-1800:] if log.exists() else ""))
-                    self.assertEqual(out.count(b"Shared containers are ready."), 1)
+                    expected = (b"Isolated folders are prepared when you open them."
+                                if env.get("LSB_JOBID") else b"Shared isolated folders are ready.")
+                    self.assertEqual(out.count(expected), 1)
             off = await command("disconnect")
             await asyncio.wait_for(off.communicate(), 15)
             self.assertEqual(off.returncode, 0)

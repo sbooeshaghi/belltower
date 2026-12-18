@@ -18,7 +18,7 @@ from urllib.parse import unquote, urlencode
 from aiohttp import ClientError, ClientSession, ClientTimeout, DummyCookieJar, web
 from identity import AuthorLink, Orcid, clean_name
 from site_config import CALLBACK, ORCID_ID, ORCID_SITES, https_origin, load_site, provider_environment
-from store import Store, digest
+from store import JournalNeedsRecovery, Store, digest
 from workers import REPO, Workers, WorkspaceStartError
 
 COOKIE = "__Host-bt-user"
@@ -61,7 +61,7 @@ def allows_session_operation(method, action, *, restricted, direct, archive, peo
 
 def page(title, body):
     return web.Response(
-        text=f"""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Belltower</title><link rel="stylesheet" href="/workspace.css"><main class="hosting-entry"><strong>Belltower</strong><h1>{html.escape(title)}</h1>{body}</main></html>""",
+        text=f"""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Belltower</title><link rel="stylesheet" href="/workspace.css"><link rel="icon" type="image/svg+xml" sizes="16x16" href="/workspace/sather/Sather-16.svg"><script type="module" src="/workspace/sather/clock.mjs"></script><main class="hosting-entry"><img src="/workspace/sather/Sather-64.svg" width="64" height="64" alt="" data-sather-clock><strong>Belltower</strong><h1>{html.escape(title)}</h1>{body}</main></html>""",
         content_type="text/html",
     )
 
@@ -100,9 +100,9 @@ async def guard(request, handler):
     ):
         raise web.HTTPForbidden()
     space = request.match_info.get("space") or request.query.get("space")
-    if space and "device_account" not in request and not request.app["store"].shared(space):
-        raise web.HTTPNotFound()
     try:
+        if space and "device_account" not in request and not request.app["store"].shared(space):
+            raise web.HTTPNotFound()
         if space and space == getattr(request.app["workers"], "host_folders", None):
             if identity(request)["subject"] != request.app["initial_owner"]:
                 raise web.HTTPNotFound()
@@ -112,7 +112,7 @@ async def guard(request, handler):
     except WorkspaceStartError as error:
         logging.getLogger(__name__).warning("Workspace startup failed", exc_info=True)
         raise web.HTTPServiceUnavailable(text="The host is online, but the chat service could not start. "
-            "Ask the host operator to check the controller log and Docker status, then retry.") from error
+            "Ask the host operator to check the controller log, then retry.") from error
     except (ValueError, KeyError, TypeError):
         raise web.HTTPBadRequest(text="Invalid request.")
     except sqlite3.OperationalError as error:
@@ -241,7 +241,11 @@ async def invitation_details(request, info):
                 response.raise_for_status()
                 sessions = (await response.json())["sessions"]
         else:
-            sessions = await asyncio.to_thread(workers.conversation_rows, space)
+            try:
+                sessions = await asyncio.to_thread(workers.conversation_rows, space)
+            except JournalNeedsRecovery:
+                # A link preview cannot authorize starting this host.
+                sessions = []
         info["people_only"] = root in request.app["store"].human_chats(space)
         info.update(chat_invitation_access(workers, space, info["people_only"]))
         info["title"] = next((s.get("display_name") for s in sessions if s["session_id"] == root), None)
@@ -621,6 +625,13 @@ async def logout(request):
     return result
 
 
+async def sather(request):
+    name = request.match_info["file"]
+    response = web.FileResponse(request.app["assets"] / "sather" / name)
+    response.content_type = "image/svg+xml" if name.endswith(".svg") else "text/javascript"
+    return response
+
+
 async def asset(request):
     name = request.match_info.get("file", "style.css")
     if not re.fullmatch(r"[A-Za-z0-9-]+\.(?:mjs|css)", name):
@@ -674,14 +685,21 @@ def directory_rows(sessions):
             for s in sessions]
 
 
-async def chat_listing(request, space, sessions, *, activity, incoming=None):
+async def chat_listing(request, space, sessions, *, activity, incoming=None, agent_replies=None):
     subject = identity(request)["subject"]
     store = request.app["store"]
     peers = store.direct_peers(space, subject) if activity else {}
     messages = []
     if peers:
         # A busy message journal must not block streams for other users.
-        messages = await asyncio.to_thread(request.app["workers"].message_activity, peers, subject)
+        workers = request.app["workers"]
+        try:
+            messages = await asyncio.to_thread(workers.message_activity, peers, subject)
+        except JournalNeedsRecovery:
+            # Only the fileless controller may recover its own previous WAL.
+            identity(request)
+            await workers.messages()
+            messages = await asyncio.to_thread(workers.message_activity, peers, subject)
         identity(request)
         peers = store.direct_peers(space, subject)
     members = store.directory(space, subject)
@@ -720,6 +738,11 @@ async def chat_listing(request, space, sessions, *, activity, incoming=None):
                 result["direct_incoming"][peers[root]] = seq
         if incoming is not None:
             result["incoming"] = {root: seq for root, seq in incoming.items() if root in roots}
+            if agent_replies is not None:
+                result["agent_replies"] = {
+                    root: seq for root, seq in result["incoming"].items()
+                    if root not in humans and agent_replies.get(root) == seq
+                }
     return result
 
 
@@ -796,9 +819,13 @@ async def proxy_workspace(request):
         return await chat_audience(request, space, watch[1], subject)
     directory = method == "GET" and path == "chats" and request.query.get("view") == "directory"
     if directory and not personal:
-        sessions = await asyncio.to_thread(workers.conversation_rows, space)
-        rows = directory_rows(sessions)
-        return web.json_response(await chat_listing(request, space, rows, activity=True))
+        try:
+            sessions = await asyncio.to_thread(workers.conversation_rows, space)
+        except JournalNeedsRecovery:
+            # Use the authorized controller path below for a one-time conversion.
+            reauthorize()
+        else:
+            return web.json_response(await chat_listing(request, space, directory_rows(sessions), activity=True))
     # The space in the URL is proof of membership, not the location of a DM.
     # Decide before touching the folder's engine, provider config or controller.
     opening = (method, path) == ("POST", "direct")
@@ -916,7 +943,8 @@ async def proxy_workspace(request):
         if directory:
             sessions = directory_rows(sessions)
         return web.json_response(await chat_listing(request, space, sessions, activity=directory or with_activity,
-                                                    incoming=listing.get("incoming")))
+                                                    incoming=listing.get("incoming"),
+                                                    agent_replies=listing.get("agent_replies")))
     args = {}
     if opening:
         if root is None:
@@ -1259,6 +1287,7 @@ def application(store, resources, *, origin, signin, initial_owner, connection, 
             web.get("/health", health),
             web.get("/workspace.css", asset),
             web.get("/workspace/{file}", asset),
+            web.get(r"/workspace/sather/{file:Sather(?:-128|-64|-48|-32|-16)?\.svg|clock\.mjs}", sather),
             web.get("/auth/start", login),
             web.get(CALLBACK, callback),
             web.post("/auth/logout", logout),
@@ -1279,6 +1308,7 @@ def application(store, resources, *, origin, signin, initial_owner, connection, 
             web.head("/viewer/api/task", viewer_upload),
             web.post("/viewer/api/task", viewer_upload),
             web.get("/viewer/{file}", viewer_asset),
+            web.get(r"/viewer/sather/{file:Sather(?:-128|-64|-48|-32|-16)?\.svg|clock\.mjs}", sather),
             web.get("/w/{space}/{tail:.*}", proxy),
             web.post("/w/{space}/{tail:.*}", proxy),
         ]

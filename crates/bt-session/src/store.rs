@@ -1,4 +1,5 @@
-use crate::{CompletionCostReprojector, ReprojectionReport, StoredSessionEvent, apply_migrations};
+use crate::migration::{NodeClaim, migrate_claimed};
+use crate::{CompletionCostReprojector, ReprojectionReport, StoredSessionEvent};
 use bt_core::{
     ApprovalScope, BelltowerError, BranchHead, BranchId, BranchRecord, BudgetConfig, ConnectionId,
     EventEnvelope, EventPayload, MAX_RELATED_SESSION_DEPTH, MAX_RELATED_SESSION_DESCENDANTS,
@@ -13,6 +14,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use std::collections::HashSet;
 use std::fs::File;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 use time::OffsetDateTime;
 
@@ -124,6 +126,8 @@ fn parse_related_message_record(
 pub struct SqliteSessionStore {
     connection: Connection,
     _controller_lock: Option<File>,
+    // Fields drop in declaration order. Keep ownership through SQLite close.
+    node_claim: Option<Arc<NodeClaim>>,
 }
 
 mod codec;
@@ -142,6 +146,7 @@ pub use billing::{SessionTelemetrySnapshot, UsageCacheUpdates};
 #[derive(Default)]
 pub struct ChatActivity {
     pub incoming: std::collections::BTreeMap<SessionId, i64>,
+    pub agent_replies: std::collections::BTreeMap<SessionId, i64>,
     pub empty: Vec<SessionId>,
 }
 mod execution;
@@ -213,14 +218,20 @@ impl SqliteSessionStore {
     }
 
     fn from_connection(connection: Connection, controller_lock: Option<File>) -> Result<Self> {
-        connection
-            .busy_timeout(SQLITE_BUSY_TIMEOUT)
-            .map_err(storage_error)?;
-        apply_migrations(&connection).map_err(storage_error)?;
-        Ok(Self {
+        let node_claim = NodeClaim::for_database(&connection)
+            .map_err(storage_error)?
+            .map(Arc::new);
+        let store = Self {
             connection,
             _controller_lock: controller_lock,
-        })
+            node_claim,
+        };
+        store
+            .connection
+            .busy_timeout(SQLITE_BUSY_TIMEOUT)
+            .map_err(storage_error)?;
+        migrate_claimed(&store.connection, store.node_claim.as_deref()).map_err(storage_error)?;
+        Ok(store)
     }
 
     /// Bind before recovering interrupted work. Older journals belong to local execution.
@@ -273,6 +284,7 @@ impl SqliteSessionStore {
         Ok(Some(Self {
             connection,
             _controller_lock: None,
+            node_claim: self.node_claim.clone(),
         }))
     }
 
@@ -3098,7 +3110,12 @@ impl SqliteSessionStore {
         let mut query = self
             .connection
             .prepare(
-                "SELECT s.session_id, (
+                "SELECT s.session_id, head.seq_id,
+                  NOT EXISTS (SELECT 1 FROM events e
+                     WHERE e.session_id=s.session_id AND e.event_kind='message.appended'),
+                  reply.role='Assistant' AND turn.turn_id IS NOT NULL
+             FROM sessions s
+             LEFT JOIN events head ON head.seq_id=(
                 SELECT e.seq_id FROM events e
                 JOIN message_projection m ON m.event_id=e.event_id
                 JOIN branches b ON b.branch_id=e.branch_id AND b.is_default=1
@@ -3108,6 +3125,12 @@ impl SqliteSessionStore {
                            SELECT 1 FROM turn_projection t
                            WHERE t.session_id=e.session_id AND t.turn_id=i.turn_id
                              AND t.status='completed'
+                             AND NOT EXISTS (
+                               SELECT 1 FROM execution_event_index later
+                               JOIN events next ON next.seq_id=later.seq_id
+                               WHERE later.session_id=e.session_id AND later.turn_id=i.turn_id
+                                 AND later.seq_id>e.seq_id AND next.event_kind='message.appended'
+                             )
                        ))) OR
                        (m.role='User' AND json_extract(m.content_json,'$.participant') <> ?1))
                   AND EXISTS (SELECT 1 FROM json_each(m.content_json,'$.parts') p
@@ -3117,9 +3140,10 @@ impl SqliteSessionStore {
                   AND NOT EXISTS (SELECT 1 FROM json_each(m.content_json,'$.parts') p
                                   WHERE json_type(p.value,'$.ToolCall')='object')
                 ORDER BY e.seq_id DESC LIMIT 1
-            ), NOT EXISTS (SELECT 1 FROM events e
-                       WHERE e.session_id=s.session_id AND e.event_kind='message.appended')
-             FROM sessions s WHERE s.parent_session_id IS NULL",
+             )
+             LEFT JOIN message_projection reply ON reply.event_id=head.event_id
+             LEFT JOIN execution_event_index turn ON turn.seq_id=head.seq_id
+             WHERE s.parent_session_id IS NULL",
             )
             .map_err(storage_error)?;
         let rows = query
@@ -3130,14 +3154,18 @@ impl SqliteSessionStore {
                     id.parse::<SessionId>().map_err(to_sql_conversion)?,
                     seq,
                     row.get::<_, bool>(2)?,
+                    row.get::<_, bool>(3)?,
                 ))
             })
             .map_err(storage_error)?;
         let mut activity = ChatActivity::default();
         for row in rows {
-            let (id, seq, empty) = row.map_err(storage_error)?;
+            let (id, seq, empty, agent) = row.map_err(storage_error)?;
             if let Some(seq) = seq {
                 activity.incoming.insert(id, seq);
+                if agent {
+                    activity.agent_replies.insert(id, seq);
+                }
             } else if empty {
                 activity.empty.push(id);
             }

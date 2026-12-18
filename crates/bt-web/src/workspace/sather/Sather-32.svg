@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="32" height="32" viewBox="0 0 32 32" fill="#fff8e9" role="img">
+  <title>Belltower · Sather Tower</title>
+  <rect id="tile" width="32" height="32" rx="7" fill="#a94d36"/>
+  <g id="spire">
+    <path d="M16 1 17 3V5L20 11H21V9L22 10V11H23V12H9V11H10V10L11 9V11H12L15 5V3Z"/>
+  </g>
+  <g id="belfry">
+    <rect x="9" y="13" width="14" height="8"/>
+    <path fill="#a94d36" d="M10 20 V15.5 a1.5 1.5 0 0 1 3 0 V20 Z"/>
+    <path fill="#a94d36" d="M14 20 V16 a2 2 0 0 1 4 0 V20 Z"/>
+    <path fill="#a94d36" d="M19 20 V15.5 a1.5 1.5 0 0 1 3 0 V20 Z"/>
+  </g>
+  <g id="shaft">
+    <rect x="9" y="22" width="14" height="10"/>
+  </g>
+  <g id="clock" transform="translate(16 27)">
+    <circle cx="0" cy="0" r="4" fill="#a94d36"/>
+    <circle cx="0" cy="0" r="3.05"/>
+    <path id="hour" transform="rotate(305)" d="M0 0V-1.6" stroke="#a94d36" stroke-width="1.1" stroke-linecap="round"/>
+    <path id="minute" transform="rotate(60)" d="M0 0V-2.25" stroke="#a94d36" stroke-width="1" stroke-linecap="round"/>
+    <circle cx="0" cy="0" r="0.66" fill="#a94d36"/>
+  </g>
+</svg>

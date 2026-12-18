@@ -1,5 +1,5 @@
 //! The host owns the settings. Project files and chat names never select a policy.
-use super::{Container, Engine, PYTHON, Workspace, WriteAccess};
+use super::{CONTAINER_ROOT, Container, PYTHON, Workspace, WriteAccess};
 use bt_core::{StorageLimits, StorageStatus};
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
@@ -95,7 +95,12 @@ impl Storage {
         fs2::available_space(&self.root)
     }
 
-    pub(super) fn guard(&self, command: &mut Command, access: WriteAccess) -> io::Result<()> {
+    pub(super) fn guard(
+        &self,
+        command: &mut Command,
+        python: &str,
+        access: WriteAccess,
+    ) -> io::Result<()> {
         let (projected, mode) = match access {
             WriteAccess::File(size) => (size, "once"),
             WriteAccess::Command => (0, "shell"),
@@ -108,7 +113,7 @@ impl Storage {
             return Err(io::Error::new(io::ErrorKind::StorageFull, FULL));
         }
         command.args([
-            PYTHON,
+            python,
             "-I",
             "-S",
             "-u",
@@ -128,8 +133,8 @@ impl Container {
     async fn status(&self) -> io::Result<StorageStatus> {
         let out = tokio::time::timeout(
             Duration::from_secs(20),
-            Engine::docker(self.engine.as_ref())
-                .args(["exec", &self.id, PYTHON, "-I", "-S", "-c", GUARD, "status"])
+            self.command(camino::Utf8Path::new(CONTAINER_ROOT), PYTHON, None)?
+                .args(["-I", "-S", "-c", GUARD, "status"])
                 .kill_on_drop(true)
                 .output(),
         )

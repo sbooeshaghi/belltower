@@ -14,15 +14,20 @@ download() {
 
 payload_sums() (
     cd "$1" || exit 1
-    for exe in belltower bt-server bt-tui bt-record belltower-host/hostctl belltower-host/gateway; do
+    set -- belltower bt-server bt-tui bt-record belltower-host/hostctl belltower-host/gateway \
+        belltower-host/worker/bt-workspace
+    for exe do
         [ -f "$exe" ] && [ -x "$exe" ] || exit 1
     done
+    worker=belltower-host/worker
+    [ ! -L "$worker" ] && [ ! -L "$worker/bt-workspace" ] || exit 1
+    extra=$(find "$worker" -mindepth 1 ! -path "$worker/bt-workspace" -print -quit) || exit 1
+    [ -z "$extra" ] || exit 1
     [ -s belltower-host/runtime.json ] || exit 1
     [ -x belltower-host/gateway-lib/bin/python ] &&
         [ -s belltower-host/gateway-lib/app/deploy/routed-host/linux_service.py ] || exit 1
     find belltower-host/gateway-lib -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum || exit 1
-    sha256sum belltower bt-server bt-tui bt-record belltower-host/hostctl belltower-host/gateway \
-        belltower-host/runtime.json
+    sha256sum "$@" belltower-host/runtime.json
 )
 
 intact() {

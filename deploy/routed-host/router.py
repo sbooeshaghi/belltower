@@ -68,6 +68,7 @@ def chat_client(assets, build):
     links = ''.join(f'<link rel="modulepreload" href="{base}{name}">' for name in early)
     index = (assets / "index.html").read_text(encoding="utf-8").replace(
         'href="/workspace.css"', f'href="{base}assets/style.css"').replace(
+        'href="/workspace/sather/', 'href="/connect/sather/').replace(
         'href="/workspace/', f'href="{base}assets/').replace(
         'src="/workspace/app.mjs"', f'src="{base}bootstrap.mjs"').replace(
         'action="/auth/logout"', 'action="/connect/logout"').replace('</head>', links + '</head>')
@@ -273,6 +274,12 @@ def application(config, assets, build, *, signin=None):
     async def download_page(request):
         return web.FileResponse(HERE / "download" / request.match_info.get("name", "index.html"))
 
+    async def sather(request):
+        name = request.match_info["name"]
+        response = web.FileResponse(assets / "sather" / name)
+        response.content_type = "image/svg+xml" if name.endswith(".svg") else "text/javascript"
+        return response
+
     async def asset(request):
         name = request.match_info["name"]
         if name == "live.mjs":
@@ -328,6 +335,7 @@ def application(config, assets, build, *, signin=None):
         web.get("/connect/{pin:" + PIN + "}/workspace", workspace),
         web.get(base + "{file:.+}", public_asset),
         web.get("/connect/assets/{name}", asset),
+        web.get(r"/connect/sather/{name:Sather(?:-128|-64|-48|-32|-16)?\.svg|clock\.mjs}", sather),
         web.get(r"/connect/{name:bootstrap\.mjs|invitation\.mjs|home\.mjs|device\.mjs|transport\.mjs|account-keys\.mjs}", client_asset),
         web.get(r"/connect/{name:workspace-tls\.js|workspace-tls_bg\.wasm}", client_asset),
         web.get("/connect/login/{pin:" + PIN + "}", login),

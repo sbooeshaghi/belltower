@@ -26,6 +26,7 @@ use bt_session::{
     diff_session_bundle_directories, pull_session_bundle_snapshot, push_session_bundle_directory,
     validate_session_bundle_directory,
 };
+use clap::builder::{PossibleValue, PossibleValuesParser};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use launcher::{
     BinaryTarget, TuiLaunchMode, WorkspaceHelperMode, binary_name_for, binary_resolution_message,
@@ -75,9 +76,16 @@ enum CommandSet {
         #[arg(long)]
         state: Option<PathBuf>,
     },
-    /// Manage the installed private server and optional Docker workspaces.
+    /// Manage the installed private server.
     Service {
-        #[arg(default_value = "status", value_parser = ["start", "run", "stop", "status", "containers"])]
+        // Keep explicit preparation available for operators.
+        #[arg(default_value = "status", value_parser = PossibleValuesParser::new([
+            PossibleValue::new("start"),
+            PossibleValue::new("run"),
+            PossibleValue::new("stop"),
+            PossibleValue::new("status"),
+            PossibleValue::new("containers").hide(true),
+        ]))]
         action: String,
         #[arg(long)]
         state: Option<PathBuf>,

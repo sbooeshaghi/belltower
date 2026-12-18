@@ -412,7 +412,7 @@ The following requirements are the implementation target.
 
 ### IR-3. Storage Semantics
 
-- SQLite runs in WAL mode.
+- SQLite uses WAL on local storage and a fully synchronized rollback journal on supported NFS storage. The host must verify journal mode before accepting writes.
 - Session/event writes go through a single-writer path.
 - Read performance comes from maintained projections rather than scanning serialized payloads.
 - Raw stream durability is not optional and cannot be disabled in the stable bar.

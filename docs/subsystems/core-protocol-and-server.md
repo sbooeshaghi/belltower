@@ -51,6 +51,14 @@ Design rule:
 
 - if a Rust client or future GUI needs a surface, it should appear here first
 
+For `GET /chats?activity_for=…`, `incoming` identifies the latest visible
+incoming message sequence on each root conversation’s default branch.
+The subset `agent_replies` repeats that sequence only for a final assistant
+reply from a successfully completed turn. The gateway filters both maps to
+the signed-in reader's audience. Direct messages use their own activity
+map and never count as agent replies. Clients establish a baseline on
+first load and announce only new unread messages.
+
 ### `bt-client`
 
 Owns:

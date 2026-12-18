@@ -2,7 +2,7 @@
 
 **Prompt for an agent with shell access**
 
-> Install Belltower under my Linux account. Check the installation and show me the ORCID sign-in instructions. I will approve the device. Explain which saved keys will be available. Check Docker availability before setting up isolated tools. Ask before enabling remote access or changing system settings.
+> Install Belltower under my Linux account. Check the installation and show me the ORCID sign-in instructions. I will approve the device. Explain which saved keys will be available. Verify that Belltower can open an isolated folder. Ask before enabling remote access or changing system settings.
 
 ## 1. Install on the server
 
@@ -11,7 +11,7 @@ curl -fsSL https://opensci.chat/install.sh | sh
 "$HOME/.local/bin/belltower" service status
 ```
 
-Use a regular SSH login. A fresh install verifies the release and leaves the private service stopped until sign-in. Belltower reuses a working local engine or prepares rootless Docker in the user's account when the host supports it. The installer does not change system packages, groups or privileges. No separate container setup command is required.
+Use a regular SSH login. On Janelia, run Belltower in an active LSF compute allocation. A fresh install verifies the release and leaves the private service stopped until sign-in. Belltower chooses the isolation method supported by the host. The installer does not change system packages, groups or privileges. No separate container setup command is required.
 
 For private work in an existing project, change to the directory and run `belltower --native`. The agent then uses the host account's own permissions and programs. Choose an isolated folder for collaboration.
 
@@ -39,7 +39,7 @@ Use `/invite` in a shared chat to invite a person to that conversation. Choose a
 
 | To | Run on the server |
 | --- | --- |
-| Inspect the private server, remote connection and containers | `belltower service status` |
+| Inspect the private server, remote connection and isolated folders | `belltower service status` |
 | Connect to OpenSci or repeat an expired approval | `belltower host` |
 | Turn off remote access and keep working locally | `belltower host stop` |
 | Stop or start the private server | `belltower service stop` or `belltower service start` |

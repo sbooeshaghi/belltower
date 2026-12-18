@@ -60,12 +60,11 @@ def main(helper, resources, binaries):
             ).strip()
         ):
             raise RuntimeError("Unexpected installed worker image")
-        subprocess.run(
-            [sys.executable, "-m", "unittest", "test_private_sandbox"],
-            cwd=Path(__file__).resolve().parent.parent / "routed-host",
-            env=env,
-            check=True,
-        )
+        checks = Path(__file__).resolve().parent.parent / "routed-host"
+        subprocess.run([sys.executable, "-m", "unittest", "test_private_sandbox"],
+                       cwd=checks, env=env, check=True)
+        subprocess.run([sys.executable, "with_account.py", sys.executable, "check_isolation.py"],
+                       cwd=checks, env=env, check=True)
     print(
         "Checked the runtime archive, signed-in worker, restart and missing-engine policy."
     )

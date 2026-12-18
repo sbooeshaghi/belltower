@@ -20,10 +20,13 @@
   // The chat replaces the button text even for a second reply in the same chat.
   // Don't replay an announcement already present when the page opens.
   new MutationObserver(() => {
-    const announce = !notice.hidden && !stillWorking();
+    // The controller has already classified committed messages. Only
+    // untyped hosted pages need the older solo-progress check.
+    const source = notice.dataset.source;
+    const announce = !notice.hidden && (source === 'agent' || source === 'human' || !stillWorking());
     if (!announce && !current) return;
     current = announce ? crypto.randomUUID() : '';
-    bridge.postMessage(current);
+    bridge.postMessage(current && source === 'agent' ? 'agent:' + current : current);
   }).observe(open, {childList:true});
 
   window.openMessageNotification = id => {

@@ -81,7 +81,16 @@ In a hosted chat, click the participant avatars at the top right and choose **In
 
 The app suggests a short name for each new AI chat using one extra model request with the opening text. This may incur a separate charge. The title stays outside the session history and trace. You can rename a chat at any time. Direct messages and people-only chats never request a title.
 
-In **New chat**, choose the host first. Open the folder menu to use a folder there or choose **New isolated folder** for a separate project volume. Leave **New chat folder** selected for a fresh directory. The Mac needs no local Docker installation to open files on a Linux host. The file browser can show the host’s available folders before you send a message. After you start a chat, it shows files in that chat’s folder.
+In **New chat**, choose the host first. Open the folder menu to use a folder there or choose **New isolated folder** for a separate project. Leave **New chat folder** selected for a fresh directory. The Mac needs no local Docker installation to open files on a Linux host. The file browser can show the host’s available folders before you send a message. After you start a chat, it shows files in that chat’s folder.
+
+On Janelia, start Belltower inside an active LSF compute allocation. Select
+that host and **New isolated folder** as usual. The first setup needs access
+to download the verified site launcher. Files and chat history stay on
+persistent storage. Commands in isolated folders run offline and share the
+job's resource limits. Stop the service with `belltower service stop` before
+ending the allocation. Start it inside the next allocation to reconnect.
+Keep one host instance per installation. For a job interrupted during a
+write, see [journal recovery](architecture/event-taxonomy-and-write-path.md#nfs-journal-ownership).
 
 A [rootless Docker engine](https://docs.docker.com/engine/security/rootless/) can run as the Linux user who runs Belltower. Belltower remembers its managed engine. A manually configured service needs access to the same engine on every restart. Check resource controls before sharing a host. If `docker info` reports `Cgroup Driver: none`, rootless Docker ignores the per-container CPU, memory and process limits. See [Docker’s resource requirements](https://docs.docker.com/engine/security/rootless/tips/#limiting-resources).
 
@@ -284,7 +293,7 @@ Finish active turns and let collaborators know the host will disconnect. On a ho
 
 Keep the old application and a matching copy of its data, including account profiles, journals, ownership files and project volumes. If a journal uses SQLite write-ahead logging, keep its sidecar files with it or use SQLite’s backup API.
 
-Journals opened by v0.1.28 can upgrade directly to v0.1.29. For older installations, check each journal separately. A journal last opened before v0.1.23 may lack the chat title table. If you need the intermediate version on Linux, use the [v0.1.28 installer](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.28/install.sh). The regular installer selects the latest release.
+Journals opened by v0.1.28 or v0.1.29 can upgrade directly to v0.1.30. For older installations, check each journal separately. A journal last opened before v0.1.23 may lack the chat title table. If you need the intermediate version on Linux, use the [v0.1.28 installer](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.28/install.sh). The regular installer selects the latest release.
 
 1. Under the original account, start the [v0.1.28 host](https://github.com/sbooeshaghi/belltower/releases/tag/v0.1.28) and open a known conversation in each affected folder or profile. Check direct messages separately. Opening the journal adds the missing table. Installing the binary or viewing the sidebar alone leaves dormant journals unchanged.
 2. Verify that the history loads and stop the host again. If ownership is unknown or the journal still reports an unsupported layout, keep the original intact. Never create an ownership file by hand.
@@ -296,6 +305,13 @@ Install the new version, restart the service and reopen a chat. Check its histor
 - If the launcher cannot find a helper, install it with the source commands
   above or put the extracted binaries in the same directory.
 - When signed out, run `belltower login`. Configure a model with `belltower provider connect <connection>`.
+- If a host is online but cannot create an isolated folder, check that its
+  installation is complete. On Janelia, check the allocation and restart the
+  service from the compute node. On a conventional Linux host, check
+  `~/.local/share/belltower/engine/engine.log`. A missing subordinate ID range
+  requires administrator help. Keep the [engine data directory](https://docs.docker.com/engine/security/rootless/tips/)
+  on local storage. For private work, **Host folders · Only you** runs tools
+  with your own access to the host.
 - If the Linux service reports running but chat cannot connect, check the
   terminal's own account on the default port with
   `"$HOME/.local/bin/bt-tui" --server http://127.0.0.1:7400/ connections >/dev/null`.

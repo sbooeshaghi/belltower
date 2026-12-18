@@ -21,7 +21,7 @@ from aiohttp import ClientError, ClientSession, ClientTimeout, web
 from desktop_host import save
 from headless import prepare, reporter
 from host import initialize, invitation_url, serve
-from linux_workers import check_containers
+from linux_workers import check_containers, managed_isolation
 from store import Store
 
 
@@ -210,7 +210,9 @@ def start(args):
             failure.unlink(missing_ok=True)
             # User units survive the terminal. A detached process also works on servers without systemd.
             ctl = ["systemctl", "--user"]
-            managed = shutil.which("systemctl") and subprocess.run(
+            # Keep scheduled work inside its allocation, including its job environment.
+            scheduled = os.environ.get("LSB_JOBID") or os.environ.get("LSF_ENVDIR")
+            managed = not scheduled and shutil.which("systemctl") and subprocess.run(
                 [*ctl, "show-environment"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
             command = (launcher.absolute(), "service", "run", "--state", args.state)
             env = os.environ.copy()
@@ -247,7 +249,7 @@ def start(args):
                 if now - started >= 25 * 60 or not preparing_sandbox(args.config):
                     break
                 if not announced:
-                    print("Preparing your private sandbox. The first download may take a few minutes.", file=sys.stderr, flush=True)
+                    print("Preparing private folders. The first setup may take a few minutes.", file=sys.stderr, flush=True)
                     announced = True
                 deadline = now + 10
             time.sleep(.1)
@@ -388,7 +390,7 @@ def container_status(args):
             if result and result[0] == key:
                 return result[1]
             time.sleep(.1)
-    return "The service did not confirm Docker access."
+    return "The host did not confirm access to isolated folders."
 
 
 def main():
@@ -442,11 +444,15 @@ def main():
                 raise ValueError("The service is still disconnecting from OpenSci.")
         print("Remote access turned off.")
     elif args.action == "containers":
-        subprocess.run([args.resources / "hostctl", "headless-containers", args.resources, args.state], check=True, stdout=subprocess.DEVNULL)
+        if managed_isolation(args.resources.parent / "bt-server", args.state):
+            print("Isolated folders are prepared when you open them.")
+            return
+        subprocess.run([args.resources / "hostctl", "headless-containers", args.resources, args.state],
+                       check=True, stdout=subprocess.DEVNULL)
         failure = container_status(args) if running(args.state) else None
         if failure:
             raise ValueError(failure)
-        print("Shared containers are ready.")
+        print("Shared isolated folders are ready.")
     else:
         ready = running(args.state) and asyncio.run(healthy(args.url, args.token))
         key = read(args.state / "remote.json")
@@ -457,7 +463,7 @@ def main():
         containers = "automatic"
         if (args.state / "container-socket").is_file():
             containers = (container_status(args) or "enabled") if ready else "configured (server stopped)"
-        print("Shared containers:", containers)
+        print("Shared isolated folders:", containers)
 
 
 if __name__ == "__main__":

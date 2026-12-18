@@ -9,10 +9,130 @@ import subprocess
 import sys
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+import uuid
+from unittest.mock import AsyncMock, MagicMock, patch
 from urllib.parse import parse_qs, urlsplit
 
 import linux_service as service
+from linux_workers import LinuxWorkspaces
+from workers import WorkspaceStartError
+
+
+class SharedWorkspaces(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.enterContext(patch.dict(os.environ, BELLTOWER_CONFIG_DIR=str(self.root / "profile"), LSB_JOBID="17"))
+        self.enterContext(patch("linux_workers.sys.platform", "linux"))
+        self.probe = self.enterContext(patch("linux_workers.subprocess.check_output", return_value="managed\n"))
+        self.launch = self.enterContext(patch("workers.asyncio.create_subprocess_exec"))
+        self.launch.return_value = MagicMock(returncode=None, wait=AsyncMock())
+        self.space = str(uuid.uuid4())
+        self.folder = self.root / self.space
+        self.server = self.root / "bt-server"
+
+    def workers(self):
+        client = MagicMock()
+        client.get.return_value.__aenter__.return_value.status = 200
+        return LinuxWorkspaces(self.root, client, server=self.server, connection="local",
+                               image="unused", resources=self.root / "resources",
+                               store=MagicMock(), owner="owner", native_url="http://localhost")
+
+    async def test_managed_start_reopen_and_delete(self):
+        workers = self.workers()
+        workers.check_containers()
+        workers.prepare(self.space)
+        first = await workers.get(self.space)
+        self.assertEqual(first, await workers.get(self.space))
+        self.assertEqual(workers.project(self.space), "/workspace")
+        self.probe.assert_called_once()
+        self.assertEqual(self.probe.call_args.args[0], [self.server, "--isolation-probe"])
+        self.launch.assert_called_once()
+        args = self.launch.call_args.args
+        self.assertNotIn("--workspace-container", args)
+        state = self.folder / "isolation"
+        self.assertEqual(args[args.index("--isolated-state") + 1], str(state))
+        self.assertEqual(state.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(self.launch.call_args.kwargs["env"]["LSB_JOBID"], "17")
+        (state / "managed.json").write_text("pin")
+        (self.folder / "journal.sqlite").touch()
+        await workers.close()
+
+        self.probe.return_value = "engine"
+        with self.assertLogs(level="ERROR"), self.assertRaises(service.web.HTTPServiceUnavailable):
+            await self.workers().get(self.space)
+        self.launch.assert_called_once()
+        self.probe.return_value = "managed"
+        reopened = self.workers()
+        await reopened.get(self.space)
+        self.assertIn(str(state), self.launch.call_args.args)
+        self.assertEqual((state / "managed.json").read_text(), "pin")
+        await reopened.remove(self.space)
+        self.assertFalse(self.folder.exists())
+        self.assertEqual(self.launch.call_count, 2)
+
+    async def test_probe_failure_retry_and_missing_storage(self):
+        workers = self.workers()
+        self.probe.side_effect = [FileNotFoundError("operator detail"), "unknown", "managed"]
+        for _ in range(2):
+            with self.assertLogs(level="ERROR"), self.assertRaises(service.web.HTTPServiceUnavailable) as exc:
+                await workers.get(self.space)
+            self.assertNotIn("operator detail", exc.exception.text)
+        self.folder.mkdir()
+        (self.folder / "journal.sqlite").touch()
+        with self.assertRaises(WorkspaceStartError):
+            await workers.get(self.space)
+        self.launch.assert_not_called()
+        self.assertFalse((self.folder / "isolation").exists())
+
+    async def test_managed_setup_never_calls_hostctl(self):
+        resources = self.root / "resources"
+        resources.mkdir()
+        (resources / "runtime.json").write_text("{}")
+        command = ["gateway", "containers", str(resources), str(self.root), str(self.root), "4000", "local"]
+        with patch.object(sys, "argv", command), patch("subprocess.run") as helper, redirect_stdout(StringIO()):
+            previous = os.umask(0o077)
+            try:
+                service.main()
+            finally:
+                os.umask(previous)
+        self.probe.assert_called_once()
+        helper.assert_not_called()
+
+    async def test_scheduled_job_never_starts_a_bound_engine(self):
+        (self.root / "desktop-engine").write_text("original")
+        with self.assertLogs(level="ERROR"), self.assertRaises(service.web.HTTPServiceUnavailable):
+            await self.workers().get(self.space)
+        self.probe.assert_not_called()
+        self.launch.assert_not_called()
+
+    async def test_managed_cleanup_survives_interrupted_tree_removal(self):
+        state = self.folder / "isolation"
+        state.mkdir(parents=True)
+        (state / "managed.json").write_text("pin")
+        (self.folder / "journal.sqlite").touch()
+        workers = self.workers()
+
+        def interrupted(folder):
+            (folder / "isolation" / "managed.json").unlink()
+            raise OSError("interrupted")
+
+        with patch("workers.shutil.rmtree", side_effect=interrupted), self.assertRaisesRegex(OSError, "interrupted"):
+            await workers.remove(self.space)
+        await self.workers().remove(self.space)
+        self.assertFalse(list(self.root.iterdir()))
+        self.launch.assert_not_called()
+
+    async def test_bound_engine_does_not_probe_or_switch(self):
+        os.environ.pop("LSB_JOBID")
+        (self.root / "desktop-engine").write_text("original")
+        (self.root / "container-socket").write_text("/run/test.sock")
+        self.probe.side_effect = ['{"bin":"/bin/docker"}', 'other']
+        with self.assertLogs(level="ERROR"), self.assertRaises(service.web.HTTPServiceUnavailable):
+            await self.workers().get(self.space)
+        self.assertEqual([call.args[0][1] for call in self.probe.call_args_list], ["headless-containers", "info"])
+        self.launch.assert_not_called()
 
 
 class HostActions(unittest.TestCase):
@@ -30,6 +150,7 @@ class HostActions(unittest.TestCase):
 
     def test_container_failure_preserves_helper_guidance_without_dumping_command(self):
         (self.state / "runtime.json").write_text("{}")
+        (self.state / "desktop-engine").write_text("bound")
         helper = self.state / "hostctl"
         helper.write_text("#!/bin/sh\necho 'Choose a private host folder.' >&2\nexit 7\n")
         helper.chmod(0o700)
@@ -38,11 +159,21 @@ class HostActions(unittest.TestCase):
             launcher = ["sh", Path(__file__).with_name("run-bundle-check"), bundle, "linux_service.py"]
         result = subprocess.run(
             [*launcher, "containers", self.state, self.state, self.state, "4000", "local"],
-            capture_output=True, text=True,
+            capture_output=True, text=True, env={k: v for k, v in os.environ.items() if k != "LSB_JOBID"},
         )
         self.assertEqual(result.stderr, "Choose a private host folder.\n")
         self.assertEqual(result.returncode, 7)
         self.assertEqual(result.stdout, "")
+
+    def test_scheduled_launch_stays_in_the_job(self):
+        self.args.resources = self.state
+        self.args.url, self.args.token = "http://localhost", self.state / "token"
+        with patch.dict(os.environ, LSB_JOBID="42"), patch("linux_service.running", side_effect=[False, False, True]), \
+                patch("linux_service.healthy", return_value=True), patch("shutil.which", return_value="/bin/systemctl"), \
+                patch("subprocess.run") as ctl, patch("subprocess.Popen") as launch:
+            service.start(self.args)
+        ctl.assert_not_called()
+        self.assertEqual(launch.call_args.kwargs["env"]["LSB_JOBID"], "42")
 
     def test_systemd_unit_uses_account_and_ca_paths_without_copying_secrets(self):
         command = (self.state / "bundle space" / "belltower", "service", "run", "--state", self.state)

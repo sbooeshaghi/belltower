@@ -6,6 +6,13 @@ import {readFile} from 'node:fs/promises';
 
 const {chromium} = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const assets = new URL('../../crates/bt-web/src/workspace/', import.meta.url);
+async function workspaceAsset(route, path) {
+  const name = path === '/workspace.css' ? 'style.css' : path.slice('/workspace/'.length);
+  assert.match(name, /^(?:[a-zA-Z0-9_.-]+|sather\/Sather-16\.svg)$/);
+  const contentType = name.endsWith('.svg') ? 'image/svg+xml' : name.endsWith('.css') ? 'text/css'
+    : name.endsWith('.woff2') ? 'font/woff2' : 'text/javascript';
+  return route.fulfill({contentType, body:await readFile(new URL(name, assets))});
+}
 const site = 'https://workspace-test.invalid';
 const host = '/connect/' + 'a'.repeat(64) + '/workspace';
 const clone = '/connect/' + 'b'.repeat(64) + '/workspace';
@@ -85,11 +92,7 @@ try {
       </script>`;
       return intercept.fulfill({contentType:'text/html', body:index.replace('<script type="module" src="/workspace/app.mjs"></script>',bootstrap)});
     }
-    if (path === '/workspace.css' || path.startsWith('/workspace/')) {
-      const name = path === '/workspace.css' ? 'style.css' : path.split('/').at(-1);
-      const type = name.endsWith('.css') ? 'text/css' : name.endsWith('.woff2') ? 'font/woff2' : 'text/javascript';
-      return intercept.fulfill({contentType:type, body:await readFile(new URL(name, assets))});
-    }
+    if (path === '/workspace.css' || path.startsWith('/workspace/')) return workspaceAsset(intercept,path);
     const route = req.headers()['x-fixture-host'];
     if (!sessions[route]) return intercept.fulfill({status:404});
     const members = [{subject:owner,name:'Sina'}, {subject:lior,name:'Lior'}];
@@ -289,7 +292,7 @@ try {
   await page.unroute(initialChats);
   assert.equal(attempts,1,'An unauthorized first listing must not loop');
   peer = null;
-  workspaceError = 'The host is online, but the workspace could not start. Ask the host operator to check Docker.';
+  workspaceError = 'This host couldn’t prepare an isolated folder. Retry or use another host.';
   await open(host,first,labChat);
   await page.locator('#loading').getByText(workspaceError,{exact:true}).waitFor();
   workspaceError = null;
@@ -1893,11 +1896,7 @@ try {
     const json = data => route.fulfill({json:data});
     const chat = {...session(labChat,'Local lab'),connection_id:'local'};
     if (path === '/workspace') return route.fulfill({contentType:'text/html',body:index});
-    if (path === '/workspace.css' || path.startsWith('/workspace/')) {
-      const name = path === '/workspace.css' ? 'style.css' : path.split('/').at(-1);
-      const type = name.endsWith('.css') ? 'text/css' : name.endsWith('.woff2') ? 'font/woff2' : 'text/javascript';
-      return route.fulfill({contentType:type,body:await readFile(new URL(name,assets))});
-    }
+    if (path === '/workspace.css' || path.startsWith('/workspace/')) return workspaceAsset(route,path);
     if (path === '/api/workspace') return json({live:true,desktop:true,subject:privateSubject,
       project_root:'/no-files',model_only:true,default_connection:'local'});
     if (path === '/api/admin/credentials') return json({credentials:[]});

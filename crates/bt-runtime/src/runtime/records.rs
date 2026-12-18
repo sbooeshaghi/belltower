@@ -692,7 +692,7 @@ impl BelltowerRuntime {
         source: TurnStartSource,
         resumed_from_call_id: Option<ToolCallId>,
     ) -> EventEnvelope {
-        EventEnvelope::new(
+        let mut event = EventEnvelope::new(
             session_id,
             branch_id,
             SpanKind::Agent,
@@ -714,7 +714,10 @@ impl BelltowerRuntime {
         .with_attribute(
             bt_core::oi_attrs::LLM_MODEL_NAME,
             serde_json::Value::String(model),
-        )
+        );
+        // A resumed session can continue in a later compute allocation.
+        self.record_workspace(&mut event);
+        event
     }
 
     pub(super) fn append_event(&self, event: EventEnvelope) -> Result<i64> {

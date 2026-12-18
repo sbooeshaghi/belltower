@@ -81,6 +81,7 @@ pub fn openapi_schema_components() -> OpenApiSchemaMap {
             [
                 ("sessions", array_schema(ref_schema("SessionRecord"))),
                 ("incoming", map_schema(integer_schema())),
+                ("agent_replies", map_schema(integer_schema())),
             ],
             ["sessions"],
         ),
