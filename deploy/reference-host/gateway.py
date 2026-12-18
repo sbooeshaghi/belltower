@@ -206,14 +206,14 @@ def welcome(request):
     )
 
 
-def isolated(workers, space):
+def isolated(workers, space, root=None):
     if space == getattr(workers, "host_folders", None):
         return False
-    return space != getattr(workers, "personal", None) or workers.project(space) == "/workspace"
+    return space != getattr(workers, "personal", None) or workers.project(space, root) == "/workspace"
 
 
-def chat_invitation_access(workers, space, people_only):
-    files = isolated(workers, space)
+def chat_invitation_access(workers, space, root, people_only):
+    files = isolated(workers, space, root)
     return {"guest_files": files, "guest_agent": files and not people_only}
 
 
@@ -247,7 +247,7 @@ async def invitation_details(request, info):
                 # A link preview cannot authorize starting this host.
                 sessions = []
         info["people_only"] = root in request.app["store"].human_chats(space)
-        info.update(chat_invitation_access(workers, space, info["people_only"]))
+        info.update(chat_invitation_access(workers, space, root, info["people_only"]))
         info["title"] = next((s.get("display_name") for s in sessions if s["session_id"] == root), None)
     return info
 
@@ -716,7 +716,7 @@ async def chat_listing(request, space, sessions, *, activity, incoming=None, age
             continue
         row = dict(session, people_only=root in humans, human_count=counts[root])
         if root in invited:
-            row.update(chat_invitation_access(workers, space, row["people_only"]))
+            row.update(chat_invitation_access(workers, space, root, row["people_only"]))
         rows.append(row)
     result = {"sessions": rows}
     if not members:
@@ -842,7 +842,7 @@ async def proxy_workspace(request):
         # Never reveal whether another user's private chat is people-only.
         human = authorized_root and method == "POST" and not direct and store.people_only(space, root)
         if text_only and visible and root == target[1] and store.invited_chats(space, subject, root):
-            invite = chat_invitation_access(workers, space, human)
+            invite = chat_invitation_access(workers, space, root, human)
         if not allows_session_operation(method, target[2] or "", restricted=text_only, direct=bool(direct),
                                        archive=bool(direct) and not messaging, people_only=human, invitation=invite):
             if direct or not (text_only or (human and method == "POST")):

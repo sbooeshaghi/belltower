@@ -69,25 +69,44 @@ class LinuxWorkspaces(Workers):
         self.managed = None
         self.home = str(Path.home().resolve())
         self.project_base = str(self.root / "files")
+        self.model_only_chats = set()
         self.catalog_lock = asyncio.Lock()
         self.engine_lock = asyncio.Lock()
         self.last_engine_check = 0.
 
     async def bind_personal(self, client):
         url, token = await self.get(self.personal)
-        async with client.get(url + "/server/info", headers={"Authorization":"Bearer " + token},
-                              allow_redirects=False, timeout=10) as response:
+        headers = {"Authorization": "Bearer " + token}
+        async with client.get(url + "/server/info", headers=headers, allow_redirects=False, timeout=10) as response:
             response.raise_for_status()
             root = (await response.json()).get("workspace_root")
-        if root is not None:
-            if root not in ("/workspace", "/no-files"):
-                raise ValueError("Unknown execution scope on this host.")
-            self.project_base = root
+        if root is None:
+            return
+        if root not in ("/workspace", "/no-files"):
+            raise ValueError("Unknown execution scope on this host.")
+        if root == "/workspace":
+            # New roots use the isolated workspace. The attached chat-only
+            # journal has a fixed set of roots for this controller's lifetime.
+            async with client.get(url + "/sessions", headers=headers, allow_redirects=False, timeout=10) as response:
+                if response.status != 200:
+                    raise ValueError("Cannot verify personal chat access.")
+                sessions = (await response.json())["sessions"]
+            if not isinstance(sessions, list):
+                raise ValueError("Cannot verify personal chat access.")
+            for session in sessions:
+                folder = session["project_root"]
+                if folder == "/no-files":
+                    self.model_only_chats.add(session["session_id"])
+                elif folder != "/workspace" and not folder.startswith("/workspace/"):
+                    raise ValueError("Unknown personal chat folder.")
+        self.project_base = root
 
-    def project(self, space):
+    def project(self, space, root=None):
         if space == self.host_folders:
             return self.home
-        return self.project_base if space == self.personal else "/workspace"
+        if space == self.personal:
+            return "/no-files" if root in self.model_only_chats else self.project_base
+        return "/workspace"
 
     def controller_connection_args(self):
         # The Linux operator can select a different provider while the service runs.

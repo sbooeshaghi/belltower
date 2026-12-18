@@ -27,6 +27,70 @@ GUEST = "0000-0000-0000-0002"
 ORIGIN = "https://router.example"
 
 
+class PersonalChatAccessTests(unittest.IsolatedAsyncioTestCase):
+    async def test_chat_only_invite_stays_chat_only_after_isolation_is_available(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.enterContext(patch.dict(os.environ, BELLTOWER_CONFIG_DIR=str(root)))
+        (root / "server.token").write_text("fixture")
+        old, new, branch = (str(uuid.uuid4()) for _ in range(3))
+        sessions = [{"session_id": old, "project_root": "/no-files"},
+                    {"session_id": new, "project_root": "/workspace/Paper"}]
+        requests = []
+
+        async def controller(request):
+            self.assertEqual(request.headers["Authorization"], "Bearer fixture")
+            requests.append(request.path)
+            if request.path == "/server/info":
+                return web.json_response({"workspace_root": "/workspace"})
+            if request.path in ("/sessions", "/chats"):
+                return web.json_response({"sessions": sessions})
+            if request.path.endswith("/location"):
+                return web.json_response({"root_session_id": request.path.split("/")[2], "active_branch_id": branch})
+            return web.json_response({})
+
+        upstream = web.Application()
+        upstream.router.add_route("*", "/{path:.*}", controller)
+        server = TestServer(upstream)
+        await server.start_server()
+        self.addAsyncCleanup(server.close)
+        store = Store(root / "access.sqlite")
+        space = store.personal_workspace(OWNER)
+        for chat in (old, new):
+            store.register_chat(space, chat, OWNER, [])
+        token = store.invite(space, OWNER, root=old)
+        factory = partial(LinuxWorkspaces, native_url=str(server.make_url("")).rstrip("/"), store=store, owner=OWNER)
+        resources = partial(gateway.worker_resources, state=root, server=SERVER, image="unused",
+                            connection="local", worker_factory=factory)
+        app = gateway.application(store, resources, origin=ORIGIN, signin=SimpleNamespace(issuer=ORIGIN),
+                                  initial_owner=OWNER, connection="local", credential_command=None)
+        async with TestClient(TestServer(app)) as client:
+            headers = {"Origin": ORIGIN, "Cookie": gateway.COOKIE + "=" + store.login(GUEST, GUEST),
+                       "X-Belltower-Workspace": "1"}
+            preview = await client.post("/api/invitations/preview", headers=headers, json={"token": token})
+            details = await preview.json()
+            self.assertFalse(details["guest_files"] or details["guest_agent"])
+            store.join(token, GUEST)
+            store.join(store.invite(space, OWNER, root=new), GUEST)
+            base = "/w/" + space
+            for suffix in ("", "?view=directory"):
+                listing = await client.get(base + "/chats" + suffix, headers=headers)
+                rows = {s["session_id"]: s for s in (await listing.json())["sessions"]}
+                self.assertFalse(rows[old]["guest_files"] or rows[old]["guest_agent"])
+                self.assertTrue(rows[new]["guest_files"] and rows[new]["guest_agent"])
+            for chat, status in ((old, 403), (new, 200)):
+                path = base + "/sessions/" + chat
+                self.assertEqual((await client.get(path + "/directory", headers=headers)).status, status)
+                body = {"branch_id": branch, "message": {"role": "User", "parts": [{"Text": {"text": "@agent help"}}]}}
+                self.assertEqual((await client.post(path + "/message", headers=headers, json=body)).status, status)
+            sent = await client.post(base + "/sessions/" + old + "/chat", headers=headers,
+                                     json={"branch_id": branch, "text": "Hello"})
+            self.assertEqual(sent.status, 200)
+        self.assertEqual(requests.count("/sessions"), 1)
+        self.assertNotIn("/sessions/" + old + "/message", requests)
+
+
 @unittest.skipUnless(SERVER.is_file(), "Build bt-server or set BT_SERVER_BIN")
 class PersonalWorkspaceTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
