@@ -1,0 +1,67 @@
+/* Shared chat layout and components are styled by bt-web. */
+[slot=contact-actions] .sidebar-item { width:100%; }
+#manage-devices { margin:12px 0; }
+#inbox-error {
+  margin: 0;
+  padding: 6px max(14px, calc((100% - var(--width)) / 2));
+  overflow-wrap: anywhere;
+  color: var(--danger);
+  font-size: 13px;
+}
+#room-state { margin: 12vh auto 0; text-align: center; overflow-wrap: anywhere; }
+#room-state h2 { font-size: 16px; font-weight: 550; margin: 0; }
+#state-actions { justify-content: center; gap: 12px; }
+#message-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+#add-agent { display: inline-flex; gap: 5px; align-items: center; margin-left: auto; color: var(--ink); }
+#composer .workspace-caption { min-width: 0; flex: 0 1 auto; }
+#composer .workspace-caption span { display: inline; }
+#agent-delivery { margin: 0 0 4px; overflow-wrap: anywhere; }
+#quote-preview { min-width: 0; flex: 1 1 auto; }
+#agent-quotes { white-space: pre-wrap; }
+#composer #mention-agent { width: auto; font-size: 13px; font-weight: 500; }
+#mention-agent[aria-pressed=true], [data-quote][aria-pressed=true] { background: #285640; color: white; }
+#thread [data-quote] { min-height: 20px; padding: 0 5px; font-size: inherit; }
+@media (hover: hover) and (pointer: fine) {
+  #thread .message:not(:hover, :focus-within) [data-quote][aria-pressed=false] { opacity: 0; }
+}
+#thread .message[data-selected] .bubble { outline: 2px solid #285640; outline-offset: 2px; }
+#thread .message-meta .text-button { min-height: 20px; font-size: inherit; }
+#thread .task-source { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+#thread .task-source summary { cursor: pointer; }
+#thread .task-source code { user-select: all; }
+#thread .message-meta .failed { color: var(--danger); }
+.account-member, .account-member small, .device-entry small, #group-people small { display: block; }
+.account-member small, .device-entry small, #group-people small { color: var(--muted); }
+#group-people { max-height: 40dvh; overflow: auto; width: 100%; }
+#group-people label { padding: 6px; cursor: pointer; overflow-wrap: anywhere; }
+#group-people label:hover { background: var(--canvas); border-radius: 6px; }
+#device-list, #verify-key { width: 100%; }
+.device-entry { padding-block: 10px; border-bottom: 1px solid var(--line); }
+.device-entry header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.device-entry p { margin: 4px 0; font-size: 12px; color: var(--muted); }
+.fingerprint { display: block; user-select: all; overflow-wrap: anywhere; font: 13px/1.5 var(--mono); }
+:is(#contact-form, #group-form, #agent-form, #confirm-form, #devices-dialog .preferences) {
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
+:is(#agent-form, #group-form, #confirm-form, #contact-form) footer { gap: 12px; }
+#agent-form { gap: 5px; font-size: 13px; }
+#agent-form select { min-width: 0; margin-bottom: 2px; }
+#agent-form footer { margin-top: 3px; }
+#agent-delivery .text-button { min-height: 23px; }
+#agent-form small { color: var(--muted); }
+#options-status:empty { display: none; }
+#thread .agent-presence {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 6px;
+  margin-block: 8px;
+  color: var(--muted);
+}
+#thread .agent-presence :is(.bubble, .message-body, .message-meta) {
+  padding: 0;
+  margin: 0;
+  font-size: 12px;
+  background: none;
+}

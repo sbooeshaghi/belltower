@@ -46,6 +46,89 @@ function time(event) {
   return node;
 }
 
+function robot() {
+  return $('chat-agent').querySelector('svg').cloneNode(true);
+}
+
+function messageShell(user, own, name, identity, query, at) {
+  const row = user ? 'user' + (own ? ' initiating-speaker' : '') : 'assistant';
+  const node = element('article', null, 'message '+row);
+  tint(node, (user ? 'person:' : 'agent:') + identity);
+  const meta = element('header', null, 'message-meta');
+  const label = element('strong');
+  highlight(label, name, query);
+  if (!user) meta.append(robot());
+  meta.append(label);
+  if (at) meta.append(time({occurred_at:at}));
+  const body = element('div', null, 'bubble');
+  node.append(meta, body);
+  return {node,meta,body};
+}
+
+export function participantAvatar(name, identity) {
+  const words = name.trim().split(/\s+/);
+  const initials = (words.length > 1 ? [words[0],words.at(-1)] : words).map(part => Array.from(part)[0]).join('').toUpperCase();
+  const node = element('span', initials, 'avatar');
+  node.setAttribute('aria-hidden', 'true');
+  return tint(node, identity);
+}
+
+// Render the same request in hosted and account conversations. The caller
+// owns authorization and only offers a persistent decision where supported.
+export function approvalControls(row,toolName,args,decide,automaticLabel) {
+  const actions = element('div', null, 'action-buttons');
+  const resolve = async (approved,automatic = false) => {
+    const buttons = actions.querySelectorAll('button');
+    buttons.forEach(item => { item.disabled = true; });
+    try { await decide(approved,automatic); }
+    finally { buttons.forEach(item => { item.disabled = false; }); }
+  };
+  actions.append(button('Approve once', () => resolve(true), 'control'));
+  if (automaticLabel) actions.append(button(automaticLabel, () => resolve(true,true), 'control'));
+  actions.append(button('Deny', () => resolve(false), 'control'));
+  if (args) row.append(button('Tool request', () => inspect('Tool request', toolName, pretty(args)), 'text-button'));
+  row.append(actions);
+}
+
+export function questionControls(form,{question,choices},respond) {
+  const answer = choices?.length ? element('select') : element('input');
+  answer.required = true;
+  answer.setAttribute('aria-label', question);
+  for (const choice of choices || []) answer.append(element('option', choice));
+  const submit = element('button', 'Answer', 'control');
+  form.append(element('strong', question), answer, submit);
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    submit.disabled = true;
+    try { await respond(answer.value); }
+    finally { submit.disabled = false; }
+  };
+}
+
+export function displayAccount(name,icon) {
+  $('my-profile').replaceChildren(icon,element('span',name,'profile-name'));
+  $('my-profile').setAttribute('aria-description',name);
+  $('my-profile').title = name + ' · Your account';
+  $('account-menu-name').textContent = $('account-name').textContent = name;
+}
+
+export function bindAccountMenu(openSettings,drawUsage) {
+  const accountMenu = dropdown($('account-menu'));
+  $('my-profile').onclick = () => { drawUsage?.(); accountMenu.open($('my-profile')); };
+  for (const item of $('account-menu').querySelectorAll('[data-section]')) item.onclick = () => {
+    accountMenu.close(); openSettings(item.dataset.section,$('my-profile'));
+  };
+}
+
+export function accountMessage({author,name,own,text,agent,at,model}) {
+  const {node,meta,body} = messageShell(!agent,own,agent ? 'Agent' : name,author,'',at && wireTime(new Date(at)));
+  if (agent) meta.append(element('span','via '+name));
+  if (model) meta.append(element('span',model,'reply-model'));
+  body.append(messageText(text,'','message-body'));
+  return node;
+}
+
 function highlight(node, text, query) {
   if (!query) {
     node.append(document.createTextNode(text));
@@ -72,6 +155,9 @@ function closeFile() {
   activePreview = null;
   $('file-body').replaceChildren();
   $('file-download').removeAttribute('href');
+  $('file-download').onclick = null;
+  $('file-body').removeAttribute('aria-label');
+  $('file-meta').textContent = '';
   $('file-download').hidden = true;
   $('file-preview').hidden = true;
   $('details-body').hidden = false;
@@ -82,6 +168,7 @@ function inspect(title, meta, text) {
   $('inspector-meta').textContent = meta;
   const body = $('inspector-body');
   body.replaceChildren(element('pre',text));
+  $('close').onclick = () => $('inspector').close();
   if (!$('inspector').open) $('inspector').showModal();
   body.scrollTop = 0;
   return ++inspectorVersion;
@@ -431,6 +518,451 @@ const recordedTags = new Set([
   'SessionQueuedMessageEnqueued', 'SessionQueuedMessageResolved', 'CompletionFinished', 'RelatedSessionMessageRecorded', 'SessionError', 'ContextCompacted', 'TurnFinished'
 ]);
 
+function bindTray(id, handle, property, preference, direction, toggle) {
+  const compactTrays = matchMedia('(max-width: 600px)'), app = $('app');
+  const pane = $(id), divider = $(handle);
+  const key = () => 'belltower.' + preference + (compactTrays.matches ? '.drawer' : '.pane');
+  const sizes = new Map();
+  for (const layout of ['drawer', 'pane']) {
+    const name = 'belltower.' + preference + '.' + layout;
+    try {
+      const saved = Number(localStorage.getItem(name));
+      if (saved > 0 && Number.isFinite(saved)) sizes.set(name, saved);
+    } catch {}
+  }
+
+  function size(requested = sizes.get(key()), keepOther = false) {
+    if (pane.hidden || !divider.getClientRects().length || !app.clientWidth) return;
+    const left = direction === 1, css = getComputedStyle(app);
+    const available = app.clientWidth;
+    const filesMin = parseFloat(css.getPropertyValue('--files-min'));
+    const filesBesideChat = !$('details').hidden && $('file-divider').getClientRects().length > 0;
+    const reserved = left ? (filesBesideChat ? (keepOther ? $('details').offsetWidth : filesMin) : 0)
+      : ($('sidebar').hidden ? 0 : $('sidebar').offsetWidth);
+    const max = Math.max(1, available - reserved - parseFloat(css.getPropertyValue('--workspace-min')));
+    const min = Math.min(max, left ? 150 : filesMin);
+    const initial = left ? Math.min(246, Math.max(192, app.clientWidth * .18))
+      : Math.min(580, Math.max(filesMin, app.clientWidth * .30));
+    const width = Math.round(Math.max(min, Math.min(max, requested ?? initial)));
+    app.style.setProperty(property, width + 'px');
+    divider.setAttribute('aria-valuemin', min);
+    divider.setAttribute('aria-valuemax', max);
+    divider.setAttribute('aria-valuenow', width);
+    divider.setAttribute('aria-valuetext', width + ' pixels');
+    return width;
+  }
+
+  function save(width) {
+    sizes.set(key(), width);
+    try { localStorage.setItem(key(), String(width)); } catch {}
+  }
+
+  let grab;
+  const proposed = x => grab.width + direction * (x - grab.x);
+  divider.onpointerdown = event => {
+    if (!event.isPrimary || event.button !== 0 || grab) return;
+    grab = {x:event.clientX, width:pane.offsetWidth};
+    divider.setPointerCapture(event.pointerId);
+    divider.classList.add('dragging');
+    app.classList.add('resizing');
+  };
+  divider.onpointermove = event => {
+    if (grab && divider.hasPointerCapture(event.pointerId)) size(proposed(event.clientX), true);
+  };
+  divider.onpointerup = event => {
+    if (!grab || !divider.hasPointerCapture(event.pointerId)) return;
+    const target = proposed(event.clientX);
+    const previous = grab.width;
+    endDrag();
+    if (target < 48) {
+      save(previous);
+      toggle(false);
+    } else save(size(target, true));
+  };
+  function endDrag() {
+    grab = null;
+    divider.classList.remove('dragging');
+    app.classList.remove('resizing');
+  }
+  divider.onlostpointercapture = () => {
+    if (grab) size(grab.width, true);
+    endDrag();
+  };
+  divider.onkeydown = event => {
+    if (event.key === 'Home') { event.preventDefault(); toggle(false); return; }
+    const width = pane.offsetWidth;
+    const targets = {ArrowLeft: width - direction * 24, ArrowRight: width + direction * 24, End: Infinity};
+    if (!Object.hasOwn(targets, event.key)) return;
+    event.preventDefault();
+    save(size(targets[event.key], true));
+  };
+  return size;
+}
+
+export function bindChatTrays({browser, refresh, initiallyOpen = false, unavailable = () => false, guest = false}) {
+  const compactTrays = matchMedia('(max-width: 600px)');
+  const sidebarBySize = {wide: true, compact: false};
+  const sidebarSize = () => compactTrays.matches ? 'compact' : 'wide';
+  let sidebarOpen = sidebarBySize[sidebarSize()];
+  let detailsOpen = initiallyOpen;
+  let browserFocused = false;
+
+  const app = $('app');
+  const chatTray = bindTray('sidebar', 'chat-divider', '--chat-width', 'chatWidth', 1, toggleSidebar);
+  const fileTray = bindTray('details', 'file-divider', '--detail-width', 'fileWidth', -1, toggleDetails);
+
+  function sizeTrays() {
+    if (browserFocused) return;
+    chatTray();
+    fileTray();
+  }
+  new ResizeObserver(sizeTrays).observe(app);
+
+  function renderTrays() {
+    const rightVisible = !unavailable() && detailsOpen && (browserFocused || !(compactTrays.matches && sidebarOpen));
+    $('app').classList.toggle('sidebar-open', sidebarOpen);
+    $('app').classList.toggle('details-open', rightVisible);
+    $('app').classList.toggle('browser-focused', rightVisible && browserFocused);
+    $('sidebar').hidden = !sidebarOpen;
+    $('toolbar-new-chat').hidden = sidebarOpen || guest;
+    $('details').hidden = !rightVisible;
+    const focus = $('focus-browser'), focusLabel = browserFocused ? 'Back to chat' : 'Expand file browser';
+    focus.title = focusLabel; focus.setAttribute('aria-label',focusLabel);
+    focus.setAttribute('aria-pressed',String(browserFocused));
+    focus.querySelector('span').hidden = !browserFocused;
+    focus.querySelector('use').setAttribute('href',browserFocused ? '#i-back' : '#i-expand');
+    sizeTrays();
+    $('show-sidebar').title = sidebarOpen ? 'Close chat list' : 'Open chat list';
+    $('show-sidebar').setAttribute('aria-label',$('show-sidebar').title);
+    $('show-sidebar').setAttribute('aria-expanded', String(sidebarOpen));
+    $('show-details').hidden = Boolean(unavailable());
+    $('show-details').title = rightVisible ? 'Close file browser' : 'Open file browser';
+    $('show-details').setAttribute('aria-label', $('show-details').title);
+    $('show-details').setAttribute('aria-expanded', String(rightVisible));
+  }
+
+  function toggleSidebar(open) {
+    browserFocused = false;
+    sidebarBySize[sidebarSize()] = sidebarOpen = open;
+    renderTrays();
+    $('show-sidebar').focus();
+  }
+
+  function toggleDetails(open) {
+    if (unavailable()) return;
+    if (!open) browserFocused = false;
+    detailsOpen = open;
+    if (open && compactTrays.matches) sidebarBySize.compact = sidebarOpen = false;
+    if (open && activePreview?.live) void refreshPreview(activePreview);
+    else if (open && browser.page()?.kind !== 'graph') refresh();
+    renderTrays();
+    $('show-details').focus({preventScroll:true});
+  }
+
+  $('show-sidebar').onclick = () => toggleSidebar(!sidebarOpen);
+  $('show-details').onclick = () => toggleDetails($('details').hidden);
+  $('toolbar-new-chat').onclick = () => $('new-chat').click();
+  $('focus-browser').onclick = () => {
+    browserFocused = !browserFocused;
+    renderTrays();
+    $('focus-browser').focus({preventScroll:true});
+  };
+  compactTrays.onchange = () => {
+    const focused = document.activeElement;
+    sidebarOpen = sidebarBySize[sidebarSize()];
+    renderTrays();
+    if (app.contains(focused) && !focused.getClientRects().length) {
+      ($('details').contains(focused) ? $('show-details') : $('show-sidebar')).focus({preventScroll:true});
+    }
+  };
+  $('app').addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || event.defaultPrevented || event.target.closest('.xterm') || document.querySelector(':popover-open')) return;
+    if (!$('settings-page').hidden && !sidebarOpen) { $('leave-settings').click(); event.preventDefault(); }
+    else if (browserFocused) { $('focus-browser').click(); event.preventDefault(); }
+    else if ($('task-people').open) { $('task-people').open = false; $('participants').focus(); }
+    else if (activePreview && $('details').contains(event.target)) { browser.up(); event.preventDefault(); }
+    else if (compactTrays.matches && sidebarOpen) toggleSidebar(false);
+    else if ($('details').contains(event.target)) toggleDetails(false);
+  });
+  return {compactTrays,renderTrays,toggleDetails,toggleSidebar,
+    get sidebarOpen() { return sidebarOpen; },
+    get detailsOpen() { return detailsOpen; },
+    set detailsOpen(open) { detailsOpen = open; },
+    leaveFocus() { browserFocused = false; }};
+}
+
+// Account conversations and hosted chats use the same server totals and
+// popover. Only name individual calls when their trace events are loaded.
+export function bindTaskUsage(views = () => [],name = () => null) {
+  $('close-budget').onclick = () => $('budget-dialog').close();
+  const usageMenu = dropdown($('usage-details'));
+  $('session-usage').onclick = event => usageMenu.open(event.currentTarget);
+  $('usage-details').addEventListener('click', event => {
+    if (event.target.closest('button')) usageMenu.close();
+  }, true);
+
+  // The server owns the counts. Name only calls present in the loaded trace,
+  // which can be a window into a larger chat or a subset of the child sessions.
+  let usageToolCount;
+  function describeTools() {
+    const tools = new Map();
+    let loaded = 0;
+    for (const view of views()) {
+      for (const event of view?.events || []) {
+        const name = event.payload?.ToolCallRequested?.tool_name;
+        if (!name) continue;
+        tools.set(name,(tools.get(name) || 0)+1);
+        loaded++;
+      }
+    }
+    const total = usageToolCount;
+    const names = [...tools].map(([name,n]) => name+' × '+n);
+    if (loaded < total) names.push((total-loaded).toLocaleString()+' more');
+    $('usage-tool-names').textContent = loaded && loaded <= total ? names.join(' · ') : '';
+  }
+  $('usage-details').addEventListener('toggle',() => { if (usageMenu.visible()) describeTools(); });
+
+  function draw({id,snapshot,wholeTask = true,editable = false,missing = false,showInAccount = false} = {}) {
+    const panel = $('session-usage');
+    const accountUsage = $('account-usage');
+    accountUsage.hidden = true;
+    panel.hidden = !id;
+    if (panel.hidden) { usageMenu.close(); return; }
+    const scope = wholeTask ? 'Task usage' : 'Subagent usage';
+    $('usage-scope').textContent = scope;
+    panel.title = scope+' and limits';
+    const edit = $('edit-budget');
+    const fields = taskUsage(snapshot, id);
+    edit.hidden = !editable || !fields;
+    edit.textContent = budgetScopes(snapshot, id).length ? 'Limits set' : 'Limits';
+    edit.setAttribute('aria-label', wholeTask ? 'Edit task limits' : `Edit limits for ${name(id)}`);
+    const notice = $('usage-notice');
+    notice.textContent = fields ? (missing ? 'Usage may be out of date' : '')
+      : (missing ? 'Usage unavailable' : 'Loading usage…');
+    notice.hidden = !notice.textContent;
+    $('usage-metrics').hidden = $('usage-totals').hidden = !fields;
+    $('usage-subagents').textContent = fields?.subagents ? 'Agent graph · '+fields.subagents : 'Agent graph';
+    if (!fields) {
+      panel.setAttribute('aria-label',scope+' · '+notice.textContent);
+      return;
+    }
+    if (showInAccount) {
+      accountUsage.textContent = (wholeTask ? 'This chat' : 'This subagent') + ' · ' + fields.tokens + ' · ' + fields.price;
+      accountUsage.hidden = false;
+    }
+    panel.setAttribute('aria-label', [scope, fields.tokens, fields.price, notice.textContent].filter(Boolean).join(' · '));
+    $('usage-tokens').textContent = fields.tokens;
+    $('usage-short').textContent = fields.shortTokens;
+    $('usage-price').textContent = '(' + fields.compactPrice + ')';
+    panel.title = panel.getAttribute('aria-label');
+    $('usage-cost').textContent = fields.tokens+' · '+fields.price;
+    const title = $('usage-title');
+    title.textContent = wholeTask ? titleUsage(snapshot.title_usage) : '';
+    title.hidden = !title.textContent;
+    const selectedRow = snapshot.sessions.find(row => row.session_id === id);
+    const limit = limitNotice(snapshot,id);
+    $('usage-limit').textContent = limit;
+    $('usage-limit').hidden = !limit;
+    if (limit) {
+      notice.textContent = limit;
+      notice.hidden = false;
+      panel.title = panel.title + ' · ' + limit;
+      panel.setAttribute('aria-label',panel.title);
+    }
+    $('usage-context').textContent = wholeTask && snapshot.sessions.length > 1 ? '' : promptSize(selectedRow);
+    $('usage-context').hidden = !$('usage-context').textContent;
+    $('usage-time').textContent = fields.time+' across turns';
+    $('usage-tools').textContent = fields.tools+' · '+fields.calls;
+    usageToolCount = fields.toolCount;
+    if (usageMenu.visible()) describeTools();
+    $('usage-models').textContent = fields.modelNames;
+    const rows = $('usage-sessions');
+    rows.replaceChildren();
+    if (wholeTask && snapshot.sessions.length > 1) {
+      for (const row of snapshot.sessions) {
+        if (!row.usage) continue;
+        const report = sessionUsage(row.usage);
+        const label = row.session_id === id ? 'Main chat' : name(row.session_id) || 'Subagent';
+        rows.append(element('strong',label),element('span',report.tools+' · '+report.tokens+' · '+report.price));
+        if (promptSize(row)) rows.append(element('span',promptSize(row)));
+      }
+    }
+  }
+  return {draw,close:usageMenu.close};
+}
+
+function readLimits(prefix, initial) {
+  const field = name => $(prefix + 'budget-' + name).value;
+  return budgetValues(field('cost'),field('time'),initial,{tokens:field('tokens'),turns:field('turns')});
+}
+export function budgetEditor(title, description, initial, outer, apply) {
+  const form = $('budget-form'), dialog = $('budget-dialog'), saveBudget = $('save-budget');
+  $('budget-title').textContent = title;
+  $('budget-scope').textContent = description;
+  const inherited = $('inherited-limits');
+  inherited.replaceChildren(...outer.map(scope => element('li','Inherited · '+scope)));
+  inherited.hidden = !outer.length;
+  $('budget-cost').value = initial?.max_cost_usd ?? '';
+  $('budget-time').value = initial?.max_wall_clock_seconds ?? '';
+  $('budget-tokens').value = initial?.max_tokens ?? '';
+  $('budget-turns').value = initial?.max_turns ?? '';
+  $('budget-error').textContent = '';
+  saveBudget.disabled = false;
+  form.onsubmit = async function submit(event) {
+    event.preventDefault();
+    if (saveBudget.disabled) return;
+    saveBudget.disabled = true;
+    $('budget-error').textContent = '';
+    try {
+      await apply(readLimits('',initial));
+      if (form.onsubmit === submit) dialog.close();
+    } catch (error) {
+      if (form.onsubmit === submit) $('budget-error').textContent = error.message;
+    } finally {
+      if (form.onsubmit === submit) saveBudget.disabled = false;
+    }
+  };
+  dialog.showModal();
+}
+
+export function bindNotifications(items, openSidebar) {
+  function drawNotifications() {
+    const rows = items();
+    $('notifications').toggleAttribute('data-unread',rows.length > 0);
+    if (!rows.length) rows.push(element('p','You’re all caught up.'));
+    $('notification-items').replaceChildren(...rows);
+  }
+  function showNotifications(open) {
+    $('sidebar').classList.toggle('showing-notices',open);
+    $('notification-list').hidden = !open;
+    $('notifications').setAttribute('aria-expanded',String(open));
+    if (open) { drawNotifications(); openSidebar(); $('back-chats').focus(); }
+  }
+  $('notifications').onclick = () => showNotifications($('notification-list').hidden);
+  $('back-chats').onclick = () => { showNotifications(false); $('new-chat').focus(); };
+  drawNotifications();
+  return {drawNotifications,showNotifications};
+}
+
+// The view may change during any read. Bind every operation to the original
+// task and clear its listing before a different task can become visible.
+export function taskFiles({current,browser,base}) {
+  let fileVersion = 0;
+  let listingKey, listingSession, listingPath, folder = '', fileNotice = '';
+  const expandedFolders = new Set();
+  function suggestPaths(prefix,entries) {
+    $('file-paths').replaceChildren(...Array.from(entries,name => {
+      const option = element('option');
+      option.value = base()+prefix+name;
+      return option;
+    }));
+  }
+  const fileUrl = (id,path) => '/sessions/'+id+'/file?'+new URLSearchParams({path});
+  async function downloadPath({live,root}, path, folder) {
+    const id = root.session.session_id;
+    const data = await live.download(fileUrl(id,path) + '&download=' + (folder ? 'folder' : 'file'));
+    saveBlob(data,path.split('/').pop() + (folder ? '.zip' : ''));
+  }
+  function resetListing() {
+    ++fileVersion;
+    listingKey = listingPath = listingSession = null;
+    $('file-paths').replaceChildren(); $('project-files').replaceChildren();
+    $('file-status').textContent = ''; $('file-pages').hidden = true;
+  }
+  function resetFolder() {
+    folder = ''; fileNotice = '';
+    expandedFolders.clear();
+  }
+  async function directory(prefix, after = '') {
+    const target = current();
+    if (!target) throw new Error('This folder is unavailable.');
+    const query = new URLSearchParams({path:prefix.replace(/\/$/,''),after});
+    const {entries,more} = await target.live.json('/sessions/'+target.root.session.session_id+'/directory?'+query);
+    return {entries,next:more && entries.at(-1)};
+  }
+  function openFolder(path) {
+    const previous = folder;
+    folder = path.replace(/\/$/,'');
+    if (previous !== folder) fileNotice = '';
+    return load(true);
+  }
+  function preview(path) {
+    const target = current();
+    if (!target || activePreview?.path === path) return;
+    const url = fileUrl(target.root.session.session_id,path);
+    inspectFile(path,etag => target.live.file(url,etag),true,() => downloadPath(target,path,false),browser().recordOpened);
+  }
+  async function load(force = false) {
+    const target = current();
+    if (!target) return;
+    const id = target.root.session.session_id;
+    if (!force && listingSession === id) return;
+    listingSession = id;
+    const version = ++fileVersion;
+    const list = $('project-files'), status = $('file-status');
+    const page = browser().page();
+    const cursors = page.cursors ??= [''];
+    const path = folder, after = cursors.at(-1);
+    if (listingPath !== path) {
+      listingPath = path; listingKey = null;
+      $('file-paths').replaceChildren();
+      list.replaceChildren();
+      $('details-body').scrollTop = 0;
+      status.textContent = 'Loading…';
+      $('file-pages').hidden = true;
+    }
+    try {
+      const {entries,next} = await directory(path,after);
+      if (version !== fileVersion || current()?.root !== target.root) return;
+      const key = JSON.stringify([id,path,after,entries]);
+      if (listingKey !== key) {
+        const prefix = path ? path+'/' : '';
+        suggestPaths(prefix,entries);
+        browser().listFiles(list,entries,prefix,{
+          expanded:expandedFolders,
+          download:async (subpath,folder) => {
+            try { await downloadPath(target,subpath,folder); }
+            catch (error) { if (listingPath === path && current()?.root === target.root) status.textContent = error.message; }
+          }
+        });
+        listingKey = key;
+      }
+      $('file-pages').hidden = !next && cursors.length === 1;
+      $('prev-files').disabled = cursors.length === 1;
+      $('next-files').disabled = !next;
+      $('prev-files').onclick = () => { cursors.pop(); void load(true); };
+      $('next-files').onclick = () => { cursors.push(next); void load(true); };
+      status.textContent = fileNotice || (entries.length ? '' : 'Empty folder');
+    } catch (e) { if (version === fileVersion) status.textContent = e.message; }
+    finally { if (version === fileVersion) listingSession = null; }
+  }
+  const picker = $('file-input'), upload = $('upload-file');
+  let selected;
+  upload.onclick = () => { selected = current()?.root; picker.click(); };
+  picker.onchange = async () => {
+    const file = picker.files[0], target = current();
+    picker.value = '';
+    if (!target || target.readOnly || selected !== target.root || !file) return;
+    const uploadFolder = folder;
+    const notify = text => {
+      if (current()?.root === target.root && folder === uploadFolder) $('file-status').textContent = fileNotice = text;
+    };
+    if (file.size > 8 * 1024 * 1024) { notify('Uploads are limited to 8 MiB.'); return; }
+    upload.disabled = true; notify('Uploading…');
+    try {
+      await target.live.upload(fileUrl(target.root.session.session_id,(folder ? folder+'/' : '')+file.name),file);
+      if (current()?.root === target.root) await load(true);
+      notify('Uploaded '+file.name);
+    } catch (error) { notify(error.message); }
+    finally { upload.disabled = false; }
+  };
+  function refresh() {
+    if (activePreview?.live) void refreshPreview(activePreview);
+    else if (browser().page()?.kind === 'files') void load();
+  }
+  return {directory,openFolder,preview,close:closeFile,load,resetListing,resetFolder,suggestPaths,refresh};
+}
+
 async function start() {
   const response = await workspaceFetch('/api/workspace'+location.search);
   if (!response.ok) throw new Error('Could not open chats on this host.');
@@ -608,24 +1140,13 @@ async function start() {
     else void openLiveTask(key.slice(5),'push');
   }
   $('notice-open').onclick = () => openNotice(currentNotice?.key);
-  function drawNotifications() {
+  const {drawNotifications,showNotifications} = bindNotifications(() => {
     const rows = [...unreadItems].map(key => button(key.startsWith('dm/') ? 'Message from '+memberLabel(key.slice(3)) :
       'New message in '+chatTitle(key.slice(5)),() => openNotice(key),'sidebar-item'));
     const pending = window.workspaceInvitation;
     if (pending) rows.unshift(button('Host invitation',pending.review,'sidebar-item'));
-    if (!rows.length) rows.push(element('p','You’re all caught up.'));
-    $('notification-items').replaceChildren(...rows);
-    $('notifications').toggleAttribute('data-unread',Boolean(pending || unreadItems.size));
-  }
-  function showNotifications(open) {
-    $('sidebar').classList.toggle('showing-notices',open);
-    $('notification-list').hidden = !open;
-    $('notifications').setAttribute('aria-expanded',String(open));
-    if (open) { drawNotifications(); toggleSidebar(true); $('back-chats').focus(); }
-  }
-  $('notifications').onclick = () => showNotifications($('notification-list').hidden);
-  $('back-chats').onclick = () => { showNotifications(false); $('new-chat').focus(); };
-  drawNotifications();
+    return rows;
+  },() => toggleSidebar(true));
   $('notice-dismiss').onclick = () => notices?.dismiss();
   if (notices) {
     window.addEventListener('focus', markVisible);
@@ -637,10 +1158,8 @@ async function start() {
 
   let syncChatNames = () => {};
   let fileTimer;
-  let fileVersion = 0;
-  let listingKey, listingSession, listingPath, lastDirectoryRoot, folder = '', fileNotice = '';
-  const expandedFolders = new Set();
-  const terminals = workspaceTerminals(live, () => root, () => state.name);
+  let lastDirectoryRoot;
+  const terminals = workspaceTerminals(() => ({live,root,participant:state.name}));
   let browsingContext = 'chat', folderRequest = 0, returnBrowser;
   async function showWorkspaceFolders(side, path, after = '') {
     const request = ++folderRequest;
@@ -680,16 +1199,20 @@ async function start() {
   async function browserDirectory(prefix, after = '') {
     if (!live) return {entries:recordedEntries(prefix)};
     const path = prefix.replace(/\/$/,'');
-    const query = new URLSearchParams({path,after});
     if (browsingContext !== 'chat' && canListProjects()) {
+      const query = new URLSearchParams({path,after});
       const result = await live.json('/projects?'+query);
       return {entries:result.folders.map(name => name+'/'),next:result.after};
     }
     if (browsingContext !== 'chat' || !hasChatFiles() || !root?.workspaceReady)
       throw new Error('This folder is unavailable.');
-    const {entries,more} = await live.json('/sessions/'+root.session.session_id+'/directory?'+query);
-    return {entries,next:more && entries.at(-1)};
+    return files.directory(prefix,after);
   }
+  const files = taskFiles({
+    current:() => live && browsingContext === 'chat' && hasChatFiles() && root?.workspaceReady ?
+      {live,root,readOnly:textOnly} : null,
+    browser:() => browser,base:browserBase
+  });
   function browserHome() {
     if (live) $('workspace-scope').hidden = !hasFiles();
     const available = hasFiles();
@@ -724,19 +1247,16 @@ async function start() {
     if (page.kind === 'files' && available) {
       const path = page.path;
       if (isFolder) {
-        const previous = folder;
-        folder = path.replace(/\/$/,'');
-        if (previous !== folder) fileNotice = '';
-        if (live) void loadFiles(true);
-        else showRecordedFolder();
-      } else if ((!live || root?.workspaceReady) && activePreview?.path !== path) {
-        inspectFile(path,etag => {
-          if (live && root) return live.file(fileUrl(root.session.session_id,path),etag);
+        if (live) void files.openFolder(path);
+        else showRecordedFolder(path);
+      } else if (live) files.preview(path);
+      else if (activePreview?.path !== path) {
+        inspectFile(path,() => {
           const file = workspace.files.find(file => file.name === path);
           if (!file) throw new Error('File not found in this project.');
           const blob = new Blob([file.text]);
           return {blob,size:blob.size};
-        },Boolean(live), live && root ? () => downloadPath(root.session.session_id,path,false) : null, browser.recordOpened);
+        },false,null,browser.recordOpened);
       }
     } else if (page.kind === 'graph') {
       if (live && root?.workspaceReady && !directContact) void refreshWorkflow(root);
@@ -751,30 +1271,11 @@ async function start() {
     return [...new Set(workspace.files.filter(f => f.name.startsWith(prefix))
       .map(f => f.name.slice(prefix.length).match(/^[^/]+\/?/u)?.[0]).filter(Boolean))];
   }
-  function showRecordedFolder() {
-    const prefix = folder ? folder+'/' : '';
+  function showRecordedFolder(prefix = '') {
     const entries = recordedEntries(prefix);
-    suggestPaths(prefix,entries);
+    files.suggestPaths(prefix,entries);
     browser.listFiles($('files'),entries,prefix);
     if (!entries.length) $('files').textContent = 'No recorded files here.';
-  }
-  function suggestPaths(prefix,entries) {
-    $('file-paths').replaceChildren(...Array.from(entries,name => {
-      const option = element('option');
-      option.value = browserBase()+prefix+name;
-      return option;
-    }));
-  }
-  const fileUrl = (id,path) => '/sessions/'+id+'/file?'+new URLSearchParams({path});
-  async function downloadPath(id, path, folder) {
-    const data = await live.download(fileUrl(id,path) + '&download=' + (folder ? 'folder' : 'file'));
-    saveBlob(data,path.split('/').pop() + (folder ? '.zip' : ''));
-  }
-  function resetFileListing() {
-    ++fileVersion;
-    listingKey = listingPath = listingSession = null;
-    $('file-paths').replaceChildren(); $('project-files').replaceChildren();
-    $('file-status').textContent = ''; $('file-pages').hidden = true;
   }
   function fileTabsKey(task) {
     if (!hosted || clearedWorkspaceDrafts || !task || !hasChatFiles()) return null;
@@ -787,7 +1288,7 @@ async function start() {
     if (!key || (browsingContext !== 'chat' && !detached)) return;
     try {
       const saved = browser.snapshot(detached || undefined);
-      sessionStorage.setItem(key,JSON.stringify({...saved,open:detached ? chatDetailsOpen : detailsOpen}));
+      sessionStorage.setItem(key,JSON.stringify({...saved,open:detached ? chatDetailsOpen : trays.detailsOpen}));
     } catch {}
   }
   function restoreFileTabs(task) {
@@ -796,7 +1297,7 @@ async function start() {
     try {
       const saved = JSON.parse(sessionStorage.getItem(key));
       if (!browser.restoreSnapshot(saved)) return false;
-      detailsOpen = saved.open === true;
+      trays.detailsOpen = saved.open === true;
       return true;
     } catch {
       return false;
@@ -805,61 +1306,21 @@ async function start() {
   if (hosted) window.addEventListener('pagehide',saveFileTabs);
   function resetBrowserFolder(task) {
     const graph = browser.page()?.kind === 'graph';
-    folder = ''; fileNotice = '';
-    expandedFolders.clear();
+    files.resetFolder();
     if (task && restoreFileTabs(task)) return;
     browser.reset();
     if (graph) browser.openGraph();
   }
   async function loadFiles(force = false) {
     if (browsingContext !== 'chat' || !hasChatFiles() || !live || !root?.workspaceReady) return;
-    const id = root.session.session_id;
     const directory = fileScope(root.session) || mode.project_root;
     if (!directory) return;
     if (lastDirectoryRoot !== undefined && lastDirectoryRoot !== directory) {
-      resetFileListing();
+      files.resetListing();
       resetBrowserFolder();
     }
     lastDirectoryRoot = directory;
-    if (!force && listingSession === id) return;
-    listingSession = id;
-    const version = ++fileVersion;
-    const list = $('project-files'), status = $('file-status');
-    const page = browser.page();
-    const cursors = page.cursors ??= [''];
-    const path = folder, after = cursors.at(-1);
-    if (listingPath !== path) {
-      listingPath = path; listingKey = null;
-      $('file-paths').replaceChildren();
-      list.replaceChildren();
-      $('details-body').scrollTop = 0;
-      status.textContent = 'Loading…';
-      $('file-pages').hidden = true;
-    }
-    try {
-      const {entries,next} = await browserDirectory(path,after);
-      if (version !== fileVersion || root?.session.session_id !== id) return;
-      const key = JSON.stringify([id,path,after,entries]);
-      if (listingKey !== key) {
-        const prefix = path ? path+'/' : '';
-        suggestPaths(prefix,entries);
-        browser.listFiles(list,entries,prefix,{
-          expanded:expandedFolders,
-          download:async (subpath,folder) => {
-            try { await downloadPath(id,subpath,folder); }
-            catch (error) { if (listingPath === path && root?.session.session_id === id) status.textContent = error.message; }
-          }
-        });
-        listingKey = key;
-      }
-      $('file-pages').hidden = !next && cursors.length === 1;
-      $('prev-files').disabled = cursors.length === 1;
-      $('next-files').disabled = !next;
-      $('prev-files').onclick = () => { cursors.pop(); void loadFiles(true); };
-      $('next-files').onclick = () => { cursors.push(next); void loadFiles(true); };
-      status.textContent = fileNotice || (entries.length ? '' : 'Empty folder');
-    } catch (e) { if (version === fileVersion) status.textContent = e.message; }
-    finally { if (version === fileVersion) listingSession = null; }
+    return files.load(force);
   }
   const chatMenu = dropdown($('chat-menu'));
   let menuId;
@@ -1156,101 +1617,16 @@ async function start() {
     if (label.textContent !== (status || '')) label.textContent = status || '';
   }
 
-  const usageMenu = dropdown($('usage-details'));
-  $('session-usage').onclick = event => usageMenu.open(event.currentTarget);
-  $('usage-details').addEventListener('click', event => {
-    if (event.target.closest('button')) usageMenu.close();
-  }, true);
-
-  // The server owns the counts. Name only calls present in the loaded trace,
-  // which can be a window into a larger chat or a subset of the child sessions.
-  let usageToolCount;
-  function describeTools() {
-    const tools = new Map();
-    let loaded = 0;
-    for (const view of selected === root ? sessions.values() : [selected]) {
-      for (const event of view?.events || []) {
-        const name = event.payload?.ToolCallRequested?.tool_name;
-        if (!name) continue;
-        tools.set(name,(tools.get(name) || 0)+1);
-        loaded++;
-      }
-    }
-    const total = usageToolCount;
-    const names = [...tools].map(([name,n]) => name+' × '+n);
-    if (loaded < total) names.push((total-loaded).toLocaleString()+' more');
-    $('usage-tool-names').textContent = loaded && loaded <= total ? names.join(' · ') : '';
-  }
-  $('usage-details').addEventListener('toggle',() => { if (usageMenu.visible()) describeTools(); });
-
+  const usageMenu = bindTaskUsage(() => selected === root ? sessions.values() : [selected],
+    id => sessions.get(id)?.name);
   function drawUsage() {
-    const panel = $('session-usage');
-    const accountUsage = $('account-usage');
-    accountUsage.hidden = true;
-    panel.hidden = !selected || peopleOnly();
-    if (panel.hidden) { usageMenu.close(); return; }
-    const snapshot = live ? root?.usage : workspace.task_usage;
-    const id = selected.session.session_id;
-    const wholeTask = selected === root;
-    const scope = wholeTask ? 'Task usage' : 'Subagent usage';
-    $('usage-scope').textContent = scope;
-    panel.title = scope+' and limits';
-    const edit = $('edit-budget');
-    const fields = taskUsage(snapshot, id);
-    edit.hidden = textOnly || !live || !fields;
-    edit.textContent = budgetScopes(snapshot, id).length ? 'Limits set' : 'Limits';
-    edit.setAttribute('aria-label', wholeTask ? 'Edit task limits' : `Edit limits for ${selected.name}`);
-    const notice = $('usage-notice');
-    notice.textContent = fields ? (root?.usageMissing ? 'Usage may be out of date' : '')
-      : (!live || root?.usageMissing ? 'Usage unavailable' : 'Loading usage…');
-    notice.hidden = !notice.textContent;
-    $('usage-metrics').hidden = $('usage-totals').hidden = !fields;
-    $('usage-subagents').textContent = fields?.subagents ? 'Agent graph · '+fields.subagents : 'Agent graph';
-    if (!fields) {
-      panel.setAttribute('aria-label',scope+' · '+notice.textContent);
-      return;
-    }
-    if (!directContact && browsingContext === 'chat') {
-      accountUsage.textContent = (wholeTask ? 'This chat' : 'This subagent') + ' · ' + fields.tokens + ' · ' + fields.price;
-      accountUsage.hidden = false;
-    }
-    panel.setAttribute('aria-label', [scope, fields.tokens, fields.price, notice.textContent].filter(Boolean).join(' · '));
-    $('usage-tokens').textContent = fields.tokens;
-    $('usage-short').textContent = fields.shortTokens;
-    $('usage-price').textContent = '(' + fields.compactPrice + ')';
-    panel.title = panel.getAttribute('aria-label');
-    $('usage-cost').textContent = fields.tokens+' · '+fields.price;
-    const title = $('usage-title');
-    title.textContent = wholeTask ? titleUsage(snapshot.title_usage) : '';
-    title.hidden = !title.textContent;
-    const selectedRow = snapshot.sessions.find(row => row.session_id === id);
-    const limit = limitNotice(snapshot,id);
-    $('usage-limit').textContent = limit;
-    $('usage-limit').hidden = !limit;
-    if (limit) {
-      notice.textContent = limit;
-      notice.hidden = false;
-      panel.title = panel.title + ' · ' + limit;
-      panel.setAttribute('aria-label',panel.title);
-    }
-    $('usage-context').textContent = wholeTask && snapshot.sessions.length > 1 ? '' : promptSize(selectedRow);
-    $('usage-context').hidden = !$('usage-context').textContent;
-    $('usage-time').textContent = fields.time+' across turns';
-    $('usage-tools').textContent = fields.tools+' · '+fields.calls;
-    usageToolCount = fields.toolCount;
-    if (usageMenu.visible()) describeTools();
-    $('usage-models').textContent = fields.modelNames;
-    const rows = $('usage-sessions');
-    rows.replaceChildren();
-    if (wholeTask && snapshot.sessions.length > 1) {
-      for (const row of snapshot.sessions) {
-        if (!row.usage) continue;
-        const report = sessionUsage(row.usage);
-        const name = row.session_id === id ? 'Main chat' : sessions.get(row.session_id)?.name || 'Subagent';
-        rows.append(element('strong',name),element('span',report.tools+' · '+report.tokens+' · '+report.price));
-        if (promptSize(row)) rows.append(element('span',promptSize(row)));
-      }
-    }
+    usageMenu.draw({
+      id:selected && !peopleOnly() ? selected.session.session_id : null,
+      snapshot:live ? root?.usage : workspace.task_usage,
+      wholeTask:selected === root,editable:live && !textOnly,
+      missing:root?.usageMissing || (!live && !workspace.task_usage),
+      showInAccount:!directContact && browsingContext === 'chat'
+    });
   }
   function refreshUsage(task = root, delay = 0) {
     if (!live || !task?.workspaceReady || task !== root || task.usageTimer != null) return;
@@ -1304,35 +1680,6 @@ async function start() {
         refreshUsage(task);
       });
   };
-  function readLimits(prefix, initial) {
-    const field = name => $(prefix + 'budget-' + name).value;
-    return budgetValues(field('cost'),field('time'),initial,{tokens:field('tokens'),turns:field('turns')});
-  }
-  function budgetEditor(title, description, initial, outer, apply) {
-    const form = $('budget-form'), dialog = $('budget-dialog'), saveBudget = $('save-budget');
-    $('budget-title').textContent = title;
-    $('budget-scope').textContent = description;
-    const inherited = $('inherited-limits');
-    inherited.replaceChildren(...outer.map(scope => element('li','Inherited · '+scope)));
-    inherited.hidden = !outer.length;
-    $('budget-cost').value = initial?.max_cost_usd ?? '';
-    $('budget-time').value = initial?.max_wall_clock_seconds ?? '';
-    $('budget-tokens').value = initial?.max_tokens ?? '';
-    $('budget-turns').value = initial?.max_turns ?? '';
-    $('budget-error').textContent = '';
-    form.onsubmit = async event => {
-      event.preventDefault();
-      saveBudget.disabled = true;
-      $('budget-error').textContent = '';
-      try {
-        await apply(readLimits('',initial));
-        dialog.close();
-      } catch (error) { $('budget-error').textContent = error.message; }
-      finally { saveBudget.disabled = false; }
-    };
-    dialog.showModal();
-  }
-  $('close-budget').onclick = () => $('budget-dialog').close();
   function drawModel() {
     const session = selected?.session;
     const button = $('change-model');
@@ -1419,7 +1766,7 @@ async function start() {
     if (root?.session.session_id === id) {
       taskRoute(id, historyMode);
       if (selected !== root) select(id);
-      if (compactTrays.matches && sidebarOpen) toggleSidebar(false);
+      if (compactTrays.matches && trays.sidebarOpen) toggleSidebar(false);
       return;
     }
     const controller = new AbortController();
@@ -1465,8 +1812,8 @@ async function start() {
       if (id !== taskId) sessions.set(id, chatView({session_id:id}, taskLocation.active_branch_id));
       selected = sessions.get(id);
       terminals.reset();
-      browserFocused = false;
-      resetFileListing();
+      trays.leaveFocus();
+      files.resetListing();
       const previousDirectory = lastDirectoryRoot;
       lastDirectoryRoot = fileScope(root.session);
       closeFile();
@@ -1485,7 +1832,7 @@ async function start() {
       renderSessionButtons();
       renderHeader();
       renderSession();
-      if (compactTrays.matches && sidebarOpen) toggleSidebar(false);
+      if (compactTrays.matches && trays.sidebarOpen) toggleSidebar(false);
       else renderTrays();
       await watchTask();
     } catch (error) {
@@ -1564,7 +1911,7 @@ async function start() {
       mergeWorkflow(inspection.nodes);
       if (hadFiles !== hasChatFiles()) {
         if (browsingContext === 'chat') {
-          resetFileListing();
+          files.resetListing();
           resetBrowserFolder(task);
           renderTrays();
         }
@@ -1617,6 +1964,7 @@ async function start() {
         const type = kind(event);
         const payload = event.payload[type];
         const activeBranch = event.branch_id === view.branch;
+        const turnEnded = type === 'TurnFinished' && !['awaiting_input','awaiting_approval'].includes(payload.status);
         const reply = replies.get(replyCacheKey(view.session.session_id,event.branch_id));
         const pending = reply?.pendingPost;
         if (replyScope && pending && pending.branch === event.branch_id &&
@@ -1717,7 +2065,7 @@ async function start() {
             view.ask = payload.status === 'awaiting_input' ? [...view.tools.values()].reverse().find(
               tool => tool.turn_id === event.turn_id && tool.payload.ToolCallRequested.tool_name === 'ask') : null;
           }
-          if (type === 'TurnFinished' && !['awaiting_input', 'awaiting_approval'].includes(payload.status)) {
+          if (turnEnded) {
             for (const [id, approval] of view.approvals) {
               if (approval.turn_id === event.turn_id) view.approvals.delete(id);
             }
@@ -1972,9 +2320,7 @@ async function start() {
       container.append(row);
       if (reviewAction([event, call], row, 'Review tool request')) continue;
       const args = actionEvent(call)?.payload.ToolCallRequested.arguments ?? request.snapshot?.redacted_arguments_preview;
-      const actions = element('div', null, 'action-buttons');
-      const resolve = async (approved, automatic = false) => {
-        actions.querySelectorAll('button').forEach(item => { item.disabled = true; });
+      approvalControls(row,tool_name,args,async (approved,automatic) => {
         try {
           await live.json(sessionPath+'/approve', {
             call_id, tool_name, request_seq:event.seq_id, automatic_for_chat:automatic,
@@ -1985,32 +2331,16 @@ async function start() {
           renderLiveActions(); setStatus('');
         } catch (error) {
           setStatus(error.status === 404 ? 'This approval has already been resolved.' : error.message);
-        } finally { actions.querySelectorAll('button').forEach(item => { item.disabled = false; }); }
-      };
-      actions.append(button('Approve once', () => resolve(true), 'control'), button(approvingView === selected ? 'Always approve in this chat' : 'Always approve for this agent', () => resolve(true,true), 'control'), button('Deny', () => resolve(false), 'control'));
-      if (args) {
-        const inspectCall = button('Tool request', () => inspect('Tool request', tool_name, pretty(args)), 'text-button');
-        row.append(inspectCall);
-      }
-      row.append(actions);
+        }
+      },approvingView === selected ? 'Always approve in this chat' : 'Always approve for this agent');
     }
     if (ask) {
       const form = element('form', null, 'live-action');
       container.append(form);
       if (reviewAction([ask], form, 'Load question')) return;
       const {call_id, arguments:args} = actionEvent(ask).payload.ToolCallRequested;
-      const answer = args.choices?.length ? element('select') : element('input');
-      answer.required = true;
-      answer.setAttribute('aria-label', args.question);
-      for (const choice of args.choices || []) answer.append(element('option', choice));
-      const submit = element('button', 'Answer', 'control');
-      form.append(element('strong', args.question), answer, submit);
-      form.onsubmit = event => {
-        event.preventDefault();
-        submit.disabled = true;
-        void operation(`/sessions/${ask.session_id}/answer`, {call_id, request_seq:ask.seq_id, participant:state.name, response:answer.value})
-          .finally(() => { submit.disabled = false; });
-      };
+      questionControls(form,args,response => operation('/sessions/'+ask.session_id+'/answer',
+        {call_id, request_seq:ask.seq_id, participant:state.name, response}));
     }
   }
 
@@ -2069,7 +2399,7 @@ async function start() {
           await refreshWorkflow(parent);
           refreshUsage(parent);
           if (root === parent && sessions.has(child.session_id)) select(child.session_id);
-          if (compactTrays.matches && sidebarOpen) toggleSidebar(false);
+          if (compactTrays.matches && trays.sidebarOpen) toggleSidebar(false);
         } else {
           const request = {
             project_root:$('setup-directory').value.trim(), display_name:display_name || 'New chat', objective:objective || null,
@@ -2089,10 +2419,6 @@ async function start() {
       }
     };
     dialog.showModal();
-  }
-
-  function robot() {
-    return $('chat-agent').querySelector('svg').cloneNode(true);
   }
 
   function hostId() {
@@ -2215,11 +2541,7 @@ async function start() {
     dmPeople.open(event.currentTarget);
   };
   function avatar(name, identity = 'person:' + name) {
-    const words = display(name).trim().split(/\s+/);
-    const initials = (words.length > 1 ? [words[0],words.at(-1)] : words).map(part => Array.from(part)[0]).join('').toUpperCase();
-    const node = element('span', initials, 'avatar');
-    node.setAttribute('aria-hidden', 'true');
-    return tint(node, identity);
+    return participantAvatar(display(name),identity);
   }
 
   function openProfile(name, own) {
@@ -2244,20 +2566,13 @@ async function start() {
   let desktopAccount = mode.subject || '';
   function refreshProfile() {
     const name = display(state.name);
-    $('my-profile').replaceChildren(avatar(state.name),element('span',name,'profile-name'));
-    $('my-profile').setAttribute('aria-description',name);
-    $('my-profile').title = name + ' · Your account';
-    $('account-menu-name').textContent = $('account-name').textContent = name;
+    displayAccount(name,avatar(state.name));
     $('account-id-row').hidden = !hosted && !desktopAccount;
     $('account-id').textContent = hosted?.account.orcid || hosted?.account.subject || desktopAccount;
     $('account-edit').hidden = Boolean(hosted || live);
     $('signout').hidden = !hosted || hosted.device;
   }
-  const accountMenu = dropdown($('account-menu'));
-  $('my-profile').onclick = () => { drawUsage(); accountMenu.open($('my-profile')); };
-  for (const item of $('account-menu').querySelectorAll('[data-section]')) item.onclick = () => {
-    accountMenu.close(); openSettings(item.dataset.section,$('my-profile'));
-  };
+  bindAccountMenu((section,trigger)=>openSettings(section,trigger),drawUsage);
   $('profile-account').onclick = () => { $('profile-dialog').close(); openSettings('account',$('my-profile')); };
   function clearReplyDrafts() {
     clearedWorkspaceDrafts = true;
@@ -2329,18 +2644,18 @@ async function start() {
     const nextContext = directContact ? 'dm/'+directContact : composing ? 'draft' : 'chat';
     $('workspace').hidden = nextContext !== 'chat';
     if (browsingContext !== nextContext) {
-      browserFocused = false;
+      trays.leaveFocus();
       const previousContext = browsingContext;
       browsingContext = nextContext;
-      resetFileListing(); ++folderRequest; terminals.hide(); closeFile();
-      if (previousContext === 'chat') { chatDetailsOpen = detailsOpen; returnBrowser = {task:activeChat,state:browser.detach()}; }
+      files.resetListing(); ++folderRequest; terminals.hide(); closeFile();
+      if (previousContext === 'chat') { chatDetailsOpen = trays.detailsOpen; returnBrowser = {task:activeChat,state:browser.detach()}; }
       if (nextContext === 'chat') {
-        detailsOpen = chatDetailsOpen;
+        trays.detailsOpen = chatDetailsOpen;
         if (returnBrowser?.task === activeChat) browser.restore(returnBrowser.state);
         else browser.reset();
         returnBrowser = null;
-        if (detailsOpen) void loadFiles();
-      } else { detailsOpen = false; browser.reset(); }
+        if (trays.detailsOpen) void loadFiles();
+      } else { trays.detailsOpen = false; browser.reset(); }
     }
     $('browser-home').querySelector('[data-page=terminal]').hidden = !(live && !textOnly && !chatOnly() && root && browsingContext === 'chat');
     $('browser-home').querySelector('[data-page=graph]').hidden = !selected || browsingContext !== 'chat';
@@ -2359,7 +2674,7 @@ async function start() {
     url.hash = 'dm/'+encodeURIComponent(id);
     if (url.href !== location.href) history.pushState(null,'',url);
     pageRoute();
-    if (compactTrays.matches && sidebarOpen) toggleSidebar(false);
+    if (compactTrays.matches && trays.sidebarOpen) toggleSidebar(false);
   }
   function leaveConversationOverlay() {
     if (!directContact && location.hash !== '#new-chat' && $('settings-page').hidden) return;
@@ -2392,7 +2707,7 @@ async function start() {
   const {route:pageRoute, open:openSettings, accountChanged} = bindSettings({mode,live,showWorkspace:showWorkspacePage,
     hideWorkspace() {
       inbox?.show(null);
-      if (compactTrays.matches && sidebarOpen) toggleSidebar(false);
+      if (compactTrays.matches && trays.sidebarOpen) toggleSidebar(false);
     }, loadApproval:loadApprovalSetting,
     modelCredentialsChanged() {
       live.invalidateModelCatalog();
@@ -2424,171 +2739,11 @@ async function start() {
     save();
   };
 
-  const compactTrays = matchMedia('(max-width: 600px)');
-  const sidebarBySize = {wide: true, compact: false};
-  const sidebarSize = () => compactTrays.matches ? 'compact' : 'wide';
-  let sidebarOpen = !compactTrays.matches;
-  let detailsOpen = !personal && !matchMedia('(max-width: 960px)').matches;
-  let browserFocused = false;
-  let chatDetailsOpen = detailsOpen;
-
-  const app = $('app');
-  const chatTray = bindTray('sidebar', 'chat-divider', '--chat-width', 'chatWidth', 1, toggleSidebar);
-  const fileTray = bindTray('details', 'file-divider', '--detail-width', 'fileWidth', -1, toggleDetails);
-
-  function bindTray(id, handle, property, preference, direction, toggle) {
-    const pane = $(id), divider = $(handle);
-    const key = () => 'belltower.' + preference + (compactTrays.matches ? '.drawer' : '.pane');
-    const sizes = new Map();
-    for (const layout of ['drawer', 'pane']) {
-      const name = 'belltower.' + preference + '.' + layout;
-      try {
-        const saved = Number(localStorage.getItem(name));
-        if (saved > 0 && Number.isFinite(saved)) sizes.set(name, saved);
-      } catch {}
-    }
-
-    function size(requested = sizes.get(key()), keepOther = false) {
-      if (pane.hidden || !divider.getClientRects().length || !app.clientWidth) return;
-      const left = direction === 1, css = getComputedStyle(app);
-      const available = app.clientWidth;
-      const filesMin = parseFloat(css.getPropertyValue('--files-min'));
-      const filesBesideChat = !$('details').hidden && $('file-divider').getClientRects().length > 0;
-      const reserved = left ? (filesBesideChat ? (keepOther ? $('details').offsetWidth : filesMin) : 0)
-        : ($('sidebar').hidden ? 0 : $('sidebar').offsetWidth);
-      const max = Math.max(1, available - reserved - parseFloat(css.getPropertyValue('--workspace-min')));
-      const min = Math.min(max, left ? 150 : filesMin);
-      const initial = left ? Math.min(246, Math.max(192, app.clientWidth * .18))
-        : Math.min(580, Math.max(filesMin, app.clientWidth * .30));
-      const width = Math.round(Math.max(min, Math.min(max, requested ?? initial)));
-      app.style.setProperty(property, width + 'px');
-      divider.setAttribute('aria-valuemin', min);
-      divider.setAttribute('aria-valuemax', max);
-      divider.setAttribute('aria-valuenow', width);
-      divider.setAttribute('aria-valuetext', width + ' pixels');
-      return width;
-    }
-
-    function save(width) {
-      sizes.set(key(), width);
-      try { localStorage.setItem(key(), String(width)); } catch {}
-    }
-
-    let grab;
-    const proposed = x => grab.width + direction * (x - grab.x);
-    divider.onpointerdown = event => {
-      if (!event.isPrimary || event.button !== 0 || grab) return;
-      grab = {x:event.clientX, width:pane.offsetWidth};
-      divider.setPointerCapture(event.pointerId);
-      divider.classList.add('dragging');
-      app.classList.add('resizing');
-    };
-    divider.onpointermove = event => {
-      if (grab && divider.hasPointerCapture(event.pointerId)) size(proposed(event.clientX), true);
-    };
-    divider.onpointerup = event => {
-      if (!grab || !divider.hasPointerCapture(event.pointerId)) return;
-      const target = proposed(event.clientX);
-      const previous = grab.width;
-      endDrag();
-      if (target < 48) {
-        save(previous);
-        toggle(false);
-      } else save(size(target, true));
-    };
-    function endDrag() {
-      grab = null;
-      divider.classList.remove('dragging');
-      app.classList.remove('resizing');
-    }
-    divider.onlostpointercapture = () => {
-      if (grab) size(grab.width, true);
-      endDrag();
-    };
-    divider.onkeydown = event => {
-      if (event.key === 'Home') { event.preventDefault(); toggle(false); return; }
-      const width = pane.offsetWidth;
-      const targets = {ArrowLeft: width - direction * 24, ArrowRight: width + direction * 24, End: Infinity};
-      if (!Object.hasOwn(targets, event.key)) return;
-      event.preventDefault();
-      save(size(targets[event.key], true));
-    };
-    return size;
-  }
-
-  function sizeTrays() {
-    if (browserFocused) return;
-    chatTray();
-    fileTray();
-  }
-  new ResizeObserver(sizeTrays).observe(app);
-
-  function renderTrays() {
-    const rightVisible = !directContact && detailsOpen && (browserFocused || !(compactTrays.matches && sidebarOpen));
-    $('app').classList.toggle('sidebar-open', sidebarOpen);
-    $('app').classList.toggle('details-open', rightVisible);
-    $('app').classList.toggle('browser-focused', rightVisible && browserFocused);
-    $('sidebar').hidden = !sidebarOpen;
-    $('toolbar-new-chat').hidden = sidebarOpen || guest;
-    $('details').hidden = !rightVisible;
-    const focus = $('focus-browser'), focusLabel = browserFocused ? 'Back to chat' : 'Expand file browser';
-    focus.title = focusLabel; focus.setAttribute('aria-label',focusLabel);
-    focus.setAttribute('aria-pressed',String(browserFocused));
-    focus.querySelector('span').hidden = !browserFocused;
-    focus.querySelector('use').setAttribute('href',browserFocused ? '#i-back' : '#i-expand');
-    sizeTrays();
-    $('show-sidebar').title = sidebarOpen ? 'Close chat list' : 'Open chat list';
-    $('show-sidebar').setAttribute('aria-label',$('show-sidebar').title);
-    $('show-sidebar').setAttribute('aria-expanded', String(sidebarOpen));
-    $('show-details').hidden = Boolean(directContact);
-    $('show-details').title = rightVisible ? 'Close file browser' : 'Open file browser';
-    $('show-details').setAttribute('aria-label', $('show-details').title);
-    $('show-details').setAttribute('aria-expanded', String(rightVisible));
-  }
-
-  function toggleSidebar(open) {
-    browserFocused = false;
-    sidebarBySize[sidebarSize()] = sidebarOpen = open;
-    renderTrays();
-    $('show-sidebar').focus();
-  }
-
-  function toggleDetails(open) {
-    if (directContact) return;
-    if (!open) browserFocused = false;
-    detailsOpen = open;
-    if (open && compactTrays.matches) sidebarBySize.compact = sidebarOpen = false;
-    if (open && activePreview?.live) void refreshPreview(activePreview);
-    else if (open && live && browser.page()?.kind !== 'graph') void loadFiles();
-    renderTrays();
-    $('show-details').focus({preventScroll:true});
-  }
-
-  $('show-sidebar').onclick = () => toggleSidebar(!sidebarOpen);
-  $('show-details').onclick = () => toggleDetails($('details').hidden);
-  $('toolbar-new-chat').onclick = () => $('new-chat').click();
-  $('focus-browser').onclick = () => {
-    browserFocused = !browserFocused;
-    renderTrays();
-    $('focus-browser').focus({preventScroll:true});
-  };
-  compactTrays.onchange = () => {
-    const focused = document.activeElement;
-    sidebarOpen = sidebarBySize[sidebarSize()];
-    renderTrays();
-    if (app.contains(focused) && !focused.getClientRects().length) {
-      ($('details').contains(focused) ? $('show-details') : $('show-sidebar')).focus({preventScroll:true});
-    }
-  };
-  $('app').addEventListener('keydown', event => {
-    if (event.key !== 'Escape' || event.defaultPrevented || event.target.closest('.xterm') || document.querySelector(':popover-open')) return;
-    if (!$('settings-page').hidden && !sidebarOpen) { $('leave-settings').click(); event.preventDefault(); }
-    else if (browserFocused) { $('focus-browser').click(); event.preventDefault(); }
-    else if ($('task-people').open) { $('task-people').open = false; $('participants').focus(); }
-    else if (activePreview && $('details').contains(event.target)) { browser.up(); event.preventDefault(); }
-    else if (compactTrays.matches && sidebarOpen) toggleSidebar(false);
-    else if ($('details').contains(event.target)) toggleDetails(false);
-  });
+  const trays = bindChatTrays({browser,guest,unavailable:() => Boolean(directContact),
+    initiallyOpen:!personal && !matchMedia('(max-width: 960px)').matches,
+    refresh:() => { if (live) void loadFiles(); }});
+  const {compactTrays,renderTrays,toggleSidebar,toggleDetails} = trays;
+  let chatDetailsOpen = trays.detailsOpen;
 
   function localChat() {
     return state.chats.find(chat => chat.id === activeChat);
@@ -2614,6 +2769,7 @@ async function start() {
       if (live) {
         const summary = chatSummary(tasks.get(id));
         row.dataset.humanCount = id === activeChat && hosted && root?.audienceReady ? chatMembers().length : summary.humanCount;
+        if (summary.accountTask) row.dataset.accountTask = 'true';
         row.dataset.agentCount = summary.agentCount;
         row.dataset.updated = summary.updated;
         row.dataset.folder = summary.folder;
@@ -2674,7 +2830,7 @@ async function start() {
     renderChats();
     renderHeader();
     renderSession();
-    if (compactTrays.matches && sidebarOpen) toggleSidebar(false);
+    if (compactTrays.matches && trays.sidebarOpen) toggleSidebar(false);
     else renderTrays();
     thread.scrollTop = selected ? (sessionPositions.get(id) ?? thread.scrollHeight) : thread.scrollHeight;
     if (focusInput) input.focus();
@@ -2710,7 +2866,7 @@ async function start() {
         url.searchParams.delete('task'); url.hash = 'new-chat';
         history.pushState(null,'',url);
       }
-      if (compactTrays.matches && sidebarOpen) toggleSidebar(false);
+      if (compactTrays.matches && trays.sidebarOpen) toggleSidebar(false);
       pageRoute();
       return;
     }
@@ -3077,7 +3233,7 @@ async function start() {
     if (turn) { next.searchContext = null; next.searchFocus = null; }
     setSearch(false);
     renderSession();
-    if (compactTrays.matches && sidebarOpen) toggleSidebar(false);
+    if (compactTrays.matches && trays.sidebarOpen) toggleSidebar(false);
     if (live) watchTask();
     markVisible();
     if (turn) jumpToTurn();
@@ -3222,15 +3378,9 @@ async function start() {
   function messageRow(block, query, mentions, readExact = exactEvent) {
     const event = block.event, user = block.role === 'User';
     const author = block.author || (user ? 'Participant' : (selected === root ? 'Agent' : selected.name));
-    const alignment = block.local || block.author === (live ? state.name : firstSpeaker) ? ' initiating-speaker' : '';
-    const node = element('article', null, `message ${user ? `user${alignment}` : 'assistant'}`);
-    tint(node, user ? 'person:' + author : 'agent:' + selected.session.session_id);
-    const meta = element('header', null, 'message-meta');
-    const name = element('strong');
-    highlight(name, user ? memberLabel(author) : author, query);
-    if (!user) meta.append(robot());
-    meta.append(name);
-    if (event.occurred_at) meta.append(time(event));
+    const own = block.local || block.author === (live ? state.name : firstSpeaker);
+    const {node,meta,body} = messageShell(user,own,user ? memberLabel(author) : author,
+      user ? author : selected.session.session_id,query,event.occurred_at);
     if (block.queued) {
       meta.append(element('span', block.queued, 'queue-status'));
       const view = selected;
@@ -3242,7 +3392,6 @@ async function start() {
       if (retry) meta.append(retry);
     }
     if (block.model) meta.append(element('span', block.model, 'reply-model'));
-    const body = element('div', null, 'bubble');
     const people = user ? mentions : undefined;
     if (event.deferred) {
       hydrateDisclosure(body, messageText(block.text, query, 'message-body', people), event, 'Read full message', readExact, original => {
@@ -3258,7 +3407,6 @@ async function start() {
     if (user && live && mentionParts(block.text,mentions).some(part => part.target?.subject === state.name)) {
       node.classList.add('mentioned-you');
     }
-    node.append(meta, body);
     return node;
   }
 
@@ -3551,29 +3699,10 @@ async function start() {
     updateComposer();
   }
   if (live) {
-    const picker = $('file-input'), upload = $('upload-file');
-    upload.onclick = () => picker.click();
-    picker.onchange = async () => {
-      const file = picker.files[0], target = root;
-      picker.value = '';
-      if (textOnly || !target || !file) return;
-      const uploadFolder = folder;
-      const notify = text => {
-        if (root === target && folder === uploadFolder) $('file-status').textContent = fileNotice = text;
-      };
-      if (file.size > 8 * 1024 * 1024) { notify('Uploads are limited to 8 MiB.'); return; }
-      upload.disabled = true; notify('Uploading…');
-      try {
-        await live.upload(fileUrl(target.session.session_id,(folder ? folder+'/' : '')+file.name),file);
-        await loadFiles(true);
-        notify('Uploaded '+file.name);
-      } catch (error) { notify(error.message); }
-      finally { upload.disabled = false; }
-    };
     const refreshFiles = () => {
       if (document.hidden || $('details').hidden || browser.page()?.kind === 'graph') return;
       if (activePreview?.live) void refreshPreview(activePreview);
-      else if (detailsOpen) void loadFiles();
+      else if (trays.detailsOpen) void loadFiles();
     };
     setInterval(refreshFiles,5000);
     setInterval(refreshChildRequests,3000);
@@ -3675,7 +3804,7 @@ async function start() {
     const requested = new URL(location.href).searchParams.get('task');
     // Restoring Settings over a draft must not select the newest existing chat.
     const first = location.hash !== '#new-chat' && !location.hash.startsWith('#dm/') &&
-      (requested || (!location.hash && [...tasks.values()].find(s => !s.empty)?.session_id));
+      (requested || (!location.hash && [...tasks.values()].find(s => !s.empty && !s.account_task)?.session_id));
     if (draft && !first && !location.hash) history.replaceState(null,'',location.pathname+location.search+'#new-chat');
     notices.update(live.listing, visiblePosition());
     if (first && (!requested || location.hash)) void openLiveTask(first);
@@ -3708,7 +3837,7 @@ async function start() {
           if (current && root) { root.name = current.display_name || 'New chat'; root.session.display_name = current.display_name; }
           if (textOnly) {
             if (current && previous.find(task => task.session_id === activeChat)?.guest_files !== current.guest_files) {
-              resetFileListing();
+              files.resetListing();
               resetBrowserFolder();
             } else browserHome();
           }
@@ -3788,7 +3917,6 @@ async function start() {
 }
 
 export function openWorkspace() {
-  $('close').addEventListener('click', () => $('inspector').close());
   start().catch(error => {
     const loading = $('loading'), exit = loading.querySelector('a');
     loading.replaceChildren(element('span', error.message), ' ', button('Retry', () => location.reload()));

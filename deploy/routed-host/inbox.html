@@ -1,0 +1,93 @@
+<!-- OpenSci-only controls. The chat, transcript, composer and toolbar come from bt-web. -->
+<div id="account-chat-controls" hidden>
+  <button id="block-direct" class="sidebar-item" type="button">Block contact</button>
+  <button id="leave-group" class="sidebar-item" type="button">Leave group</button>
+  <button id="remove-agent" class="sidebar-item" type="button">Remove agent</button>
+  <p id="inbox-error" role="alert" hidden></p>
+  <section id="room-state" aria-labelledby="state-heading">
+    <h2 id="state-heading">Opening chat…</h2>
+    <p id="state-detail" class="empty"></p>
+    <div id="state-actions" class="action-buttons"></div>
+  </section>
+  <button class="text-button" id="load-older" type="button" hidden>Load older messages</button>
+  <span id="message-status" class="sr-only" role="status"></span>
+  <div id="agent-delivery" class="live-action" hidden>
+    <span id="delivery-detail"></span>
+    <button id="cancel-agent" class="text-button" type="button">Cancel @agent</button>
+    <details id="quote-preview" hidden><summary id="selection-count"></summary><div id="agent-quotes"></div></details>
+    <button id="clear-selection" class="text-button" type="button" hidden>Clear quotes</button>
+  </div>
+  <div id="agent-decisions" class="live-action" hidden></div>
+  <div id="agent-requests" hidden></div>
+</div>
+
+<dialog id="contact-dialog" class="scope-dialog" aria-labelledby="contact-heading">
+  <header class="dialog-header"><h2 id="contact-heading">New contact</h2></header>
+  <form id="contact-form" class="preferences">
+    <label for="contact-orcid">ORCID iD</label>
+    <input id="contact-orcid" name="peer" type="text" placeholder="0000-0000-0000-0000" pattern="[0-9]{4}-[0-9]{4}-[0-9]{4}-[0-9]{3}[0-9X]" maxlength="19" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+    <p role="alert" hidden></p>
+    <footer class="action-buttons">
+      <button class="text-button" data-close type="button">Cancel</button>
+      <button class="control" type="submit">Send request</button>
+    </footer>
+  </form>
+</dialog>
+
+<dialog id="group-dialog" class="scope-dialog" aria-labelledby="group-heading">
+  <header class="dialog-header"><h2 id="group-heading">New group</h2></header>
+  <form id="group-form" class="preferences">
+    <small>Choose 2–15 people who have accepted one another as contacts.</small>
+    <div id="group-people"></div>
+    <p role="alert" hidden></p>
+    <footer class="action-buttons">
+      <button class="text-button" data-close type="button">Cancel</button>
+      <button id="create-group" class="control" type="submit" disabled>Create group</button>
+    </footer>
+  </form>
+</dialog>
+
+<dialog id="devices-dialog" aria-labelledby="devices-heading">
+  <header class="dialog-header">
+    <div><h2 id="devices-heading">Messaging devices</h2><p id="device-account"></p></div>
+    <button class="control" data-close type="button">Done</button>
+  </header>
+  <div class="preferences">
+    <div id="device-list"></div>
+    <p id="transfer-status" role="status" hidden></p>
+    <p role="alert" hidden></p>
+  </div>
+</dialog>
+
+<dialog id="confirm-dialog" aria-labelledby="confirm-heading">
+  <header class="dialog-header"><h2 id="confirm-heading"></h2></header>
+  <form id="confirm-form" class="preferences">
+    <div id="confirm-detail"></div>
+    <div id="verify-key" hidden>
+      <p id="verify-expected" class="fingerprint"></p>
+      <label for="verify-fingerprint">Key fingerprint from the other device</label>
+      <input id="verify-fingerprint" type="text" autocomplete="off" autocapitalize="off" spellcheck="false">
+    </div>
+    <p role="alert" hidden></p>
+    <footer class="action-buttons">
+      <button class="text-button" data-close type="button">Cancel</button>
+      <button id="confirm-action" class="control" type="submit"></button>
+    </footer>
+  </form>
+</dialog>
+
+<dialog id="agent-dialog" class="scope-dialog" aria-labelledby="agent-heading">
+  <header class="dialog-header"><h2 id="agent-heading">Add agent</h2></header>
+  <form id="agent-form" class="preferences">
+    <small>Use @agent to send your prompt and selected quotes to your model. Everyone here sees the host name, prompt and reply.</small>
+    <label for="agent-host">Belltower host</label>
+    <select id="agent-host" required></select>
+    <small id="host-note" hidden>No connected hosts. <button class="text-button" type="button">Manage hosts</button></small>
+    <small role="status" id="options-status"></small>
+    <p role="alert" hidden></p>
+    <footer class="action-buttons">
+      <button class="text-button" data-close type="button">Cancel</button>
+      <button class="control" id="apply-agent" type="submit" disabled>Add agent</button>
+    </footer>
+  </form>
+</dialog>

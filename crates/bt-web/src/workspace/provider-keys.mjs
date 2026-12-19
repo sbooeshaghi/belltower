@@ -49,7 +49,7 @@ function secretForm(label, submitLabel, onSubmit, onCancel) {
 const names = {openai:'OpenAI', anthropic:'Anthropic', openrouter:'OpenRouter', kimi:'Kimi',
   local:'Local server', ollama:'Ollama', exa:'Exa'};
 export const providerName = id => Object.hasOwn(names,id) ? names[id] : id;
-function providerRow(initial, client, signal, modelCredentialsChanged, desktop, reload) {
+function providerRow(initial, change, signal, modelCredentialsChanged, desktop, reload) {
   let row = initial;
   const item = element('tbody', null, 'provider-key-row');
   item.dataset.kind = row.kind;
@@ -110,6 +110,7 @@ function providerRow(initial, client, signal, modelCredentialsChanged, desktop, 
       status.textContent = '';
       const confirm = control(row.gateway ? 'Remove provider' : 'Remove key', () => act('remove'));
       const question = row.gateway ? 'Remove '+row.label+' and its key from all your hosts?' :
+        row.custom && row.account && row.kind === 'model' ? 'Remove '+row.label+'’s key and any linked model connection from all your hosts?' :
         row.account ? 'Delete the OpenSci key for '+row.label+' from all installations?' : 'Remove the stored key for '+row.label+'?';
       showEditor(element('span', question), confirm, control('Cancel', cancel));
       confirm.focus();
@@ -129,7 +130,7 @@ function providerRow(initial, client, signal, modelCredentialsChanged, desktop, 
     try {
       const changesKeys = !row.custom && action !== 'test' && (desktop || row.kind === 'model');
       // Let a model key write update readiness even if its settings panel closes.
-      const result = await changeKey(client,row,action,body,action === 'test' ? signal : undefined);
+      const result = await change(row,action,body,action === 'test' ? signal : undefined);
       if (changesKeys) modelCredentialsChanged?.();
       // A write can finish after the user reopens the panel. Refresh the
       // current account's inventory without applying the old response to it.
@@ -512,10 +513,10 @@ function addCustomKey(host, client, signal, scope, rows, saved) {
   host.replaceChildren(add);
 }
 
-export function providerKeySettings(mode, modelCredentialsChanged) {
+export function providerKeySettings(mode, modelCredentialsChanged, source) {
   const hosted = mode.hosted;
   const owner = mode.desktop || hosted?.account.can_manage_provider_keys;
-  const client = owner ? liveClient(null, null, '', hosted?.account.subject) : null;
+  const local = owner ? liveClient(null, null, '', hosted?.account.subject) : null;
   const table = $('key-commands');
   const clearKeys = () => table.replaceChildren(table.tHead);
   let pending, refreshAccount;
@@ -531,11 +532,11 @@ export function providerKeySettings(mode, modelCredentialsChanged) {
     $('key-groups').hidden = true;
     if (!visible) return;
     const info = $('key-location'), access = $('key-access');
-    if (!owner) {
+    if (!owner && !source) {
       info.textContent = 'The host owner manages provider keys.';
       return;
     }
-    async function load(added) {
+    async function load(added,opening = false) {
       pending?.abort();
       const {signal} = pending = new AbortController();
       $('key-groups').hidden = true;
@@ -544,11 +545,15 @@ export function providerKeySettings(mode, modelCredentialsChanged) {
       info.textContent = 'Loading providers…';
       access.replaceChildren();
       try {
-        const result = await client.json(base, undefined, signal);
+        const {client,inventory,change,description} = source ? await source(signal,opening) : {client:local};
+        if (signal.aborted) return;
+        const result = inventory || await client.json(base, undefined, signal);
         if (signal.aborted) return;
         const saved = row => Number(Boolean(row.configured || row.stored || row.custom));
         const rows = result.credentials.sort((a,b) => saved(b) - saved(a));
-        table.append(...rows.map(row => providerRow(row,client,signal,modelCredentialsChanged,mode.desktop,load)));
+        const update = change || ((...args) => changeKey(client,...args));
+        const reload = () => refreshAccount?.();
+        table.append(...rows.map(row => providerRow(row,update,signal,modelCredentialsChanged,mode.desktop,reload)));
         if (!rows.length) {
           const empty = table.createTBody().insertRow().insertCell();
           empty.colSpan = 4;
@@ -560,8 +565,8 @@ export function providerKeySettings(mode, modelCredentialsChanged) {
           refreshAccount?.(destination);
         });
         $('key-groups').hidden = false;
-        info.textContent = added?.kind === 'model' ? added.id+' saved. Choose it in the chat’s model picker.' :
-          'OpenSci encrypts your keys and makes them available on all your signed-in hosts.';
+        info.textContent = description || (added?.kind === 'model' ? added.id+' saved. Choose it in the chat’s model picker.' :
+          'OpenSci encrypts your keys and makes them available on all your signed-in hosts.');
       } catch {
         if (signal.aborted) return;
         access.replaceChildren(control('Retry', load));
@@ -569,7 +574,7 @@ export function providerKeySettings(mode, modelCredentialsChanged) {
       }
     }
     refreshAccount = load;
-    void load();
+    void load(undefined,true);
   }
   return {show, accountChanged:() => refreshAccount?.()};
 }

@@ -2,7 +2,7 @@ import {composerCommands} from './composer.mjs';
 import {chooseAudience} from './preview.mjs';
 import {bindMentions, mentionOptions} from './mentions.mjs';
 import {attachmentPreview, button, dropdown, element, showPicker} from './dom.mjs';
-import {liveClient, ownedHosts, routerSubject, workspacePath, imageInput, messageId} from './live.mjs';
+import {liveClient, ownedHosts, routerMessages, routerSubject, workspacePath, imageInput, messageId} from './live.mjs';
 
 import {timestamp} from './thread.mjs';
 
@@ -16,7 +16,7 @@ function saveList(key, items) {
 export function chatSummary(s) {
   // Only the leaf goes into a cross-host directory.
   const folder = s.project_root === '/workspace' ? 'Chat folder' : s.folder || s.project_root?.split(/[\\/]/).filter(Boolean).at(-1) || '';
-  return {kind:'chat',humanCount:s.human_count || 1,agentCount:s.agent_count || 1,...(s.people_only ? {peopleOnly:true} : {}),id:s.session_id,title:s.display_name || 'New chat',folder,
+  return {kind:'chat',...(s.account_task ? {accountTask:true} : {}),humanCount:s.human_count || 1,agentCount:s.agent_count || 1,...(s.people_only ? {peopleOnly:true} : {}),id:s.session_id,title:s.display_name || 'New chat',folder,
     updated:timestamp(s.updated_at ?? s.created_at).getTime() || 0};
 }
 
@@ -28,6 +28,35 @@ function conversationItems(listing,members,account) {
   return [...listing.sessions.filter(s => !s.empty).map(chatSummary),...people];
 }
 
+// Reuse the same authorized host summaries when the selected chat has no
+// execution host. Validate all cached destinations before navigating.
+export function cachedHostDirectory(subject, here = [], route = '') {
+  const accountKey = encodeURIComponent(subject);
+  const directory = [...here];
+  const index = 'belltower.hosts.v1.'+accountKey+'.';
+  if (route) saveList(index+route,here);
+  if (route !== null) {
+    try {
+      for (const key of Object.keys(localStorage)) {
+        const path = key.slice(index.length);
+        if (!key.startsWith(index) || route === path || !/^\/connect\/[a-f0-9]{64}\/workspace$/.test(path)) continue;
+        for (const e of storedList(key) || []) {
+          if (e.route === path && e.key === path+'?space='+encodeURIComponent(e.id)) directory.push(e);
+        }
+      }
+    } catch {}
+  }
+  for (const e of directory) {
+    const suffix = accountKey+'.'+e.key;
+    const ids = storedList('belltower.archived.'+suffix) || [];
+    e.archived = ids.includes('*');
+    e.archivedChats = ids;
+    e.recent = storedList('belltower.recents.'+suffix) || [];
+    e.catalog = storedList('belltower.conversations.'+suffix);
+  }
+  return directory;
+}
+
 // Collect only conversation names and activity from each workspace on this authenticated host.
 // The selected workspace already has a chat poll. Other workspaces need no open message streams.
 export function hostChatDirectory(hosted, listing, manage) {
@@ -37,35 +66,18 @@ export function hostChatDirectory(hosted, listing, manage) {
   const routed = /^\/connect\/[a-f0-9]{64}\/workspace$/;
   const account = routerSubject && (hosted.account.orcid || subject) === routerSubject && routed.test(workspacePath) ? routerSubject : null;
   const accountKey = encodeURIComponent(account || subject);
-  const hostIndex = account && 'belltower.hosts.v1.'+accountKey+'.';
   const prefix = 'belltower.recents.'+accountKey+'.', cache = 'belltower.conversations.'+accountKey+'.';
   const here = hosted.spaces.map(space => ({key:workspacePath+'?space='+encodeURIComponent(space.id), route:workspacePath,
     id:space.id,chatOnly:Boolean(space.chat_only),name:space.name,native:space.native,hostFolders:space.host_folders,isolated:space.isolated,hostName:hosted.host_name,canCreate:hosted.can_create ?? hosted.account.can_manage_provider_keys,device:Boolean(hosted.device),sharing:space.sharing,
     ownerName:(hosted.host_owner?.subject ?? space.owner) === subject ? 'You' : hosted.host_owner?.name || space.owner_name || hosted.members.find(person => person.subject === space.owner)?.name || space.owner}));
-  const directory = [...here];
-  if (!desktop && hostIndex) {
-    saveList(hostIndex+workspacePath,here);
-    try {
-      for (const key of Object.keys(localStorage)) {
-        const route = key.slice(hostIndex.length);
-        if (!key.startsWith(hostIndex) || route === workspacePath || !routed.test(route)) continue;
-        for (const e of storedList(key) || []) if (e.route === route && e.key === route+'?space='+encodeURIComponent(e.id)) directory.push(e);
-      }
-    } catch {}
-  }
-  let hosts = [];
+  const directory = cachedHostDirectory(account || subject, here, !desktop && account ? workspacePath : null);
+  let hosts = [], rooms = [];
   const archiveKey = 'belltower.archived.'+accountKey+'.';
   const current = here.find(e => e.id === active);
-  for (const e of directory) {
-    const ids = storedList(archiveKey+e.key) || [];
-    e.archived = ids.includes('*');
-    e.archivedChats = ids;
-    e.recent = storedList(prefix+e.key) || [];
-    e.catalog = storedList(cache+e.key);
-  }
   // Only this host's own snapshots enter its DOM. The Mac combines other hosts in an isolated world.
   const snapshots = desktop && document.getElementById('host-conversations');
   const show = !desktop && window.mountChatDirectory({
+    messages:routerMessages?.open,
     openHost(route) { if (hosts.some(h => h.route === route && h.online)) location.assign(route+'#new-chat'); },
     open(key,kind,id) {
       const entry = directory.find(e => e.key === key);
@@ -89,7 +101,8 @@ export function hostChatDirectory(hosted, listing, manage) {
     },
     remember:(key,recent) => saveList(prefix+key,recent),
   });
-  const paint = () => { if (show) show(directory,current.key,hosts); };
+  const paint = () => { if (show) show([...directory,{key:'account',catalog:rooms}],current.key,hosts); };
+  if (show && routerMessages) routerMessages.watch(items => { rooms = items; paint(); });
   const published = new Map();
   function publish(entry,items) {
     const json = JSON.stringify(items);
@@ -145,7 +158,22 @@ export function hostChatDirectory(hosted, listing, manage) {
 }
 
 // Browse the selected workspace without creating a chat or accessing another chat's history.
-function projectPicker(dialog, projectBase, listProjects, choose) {
+export const projectDialogHTML = `<dialog id="draft-project-dialog" class="project-picker" aria-label="Choose a folder">
+    <header class="picker-search"><svg class="glyph" aria-hidden="true"><use href="#i-search"></use></svg>
+      <input id="project-filter" type="search" aria-label="Search folders" placeholder="Search folders" autocomplete="off" spellcheck="false" autofocus>
+      <button type="button" aria-label="Close folder picker">×</button></header>
+    <div class="folder-location" id="project-location">
+      <button type="button" aria-label="Parent folder" title="Parent folder">←</button><output></output>
+      <button type="button" class="text-button">Use this folder</button></div>
+    <ul aria-label="Folders"></ul><p role="status"></p>
+    <footer><button type="button" class="text-button" hidden>More folders</button></footer>
+    <div id="draft-environment" role="group" aria-label="Locations on this host" hidden></div>
+    <button type="button" class="folder-choice" id="new-isolated" hidden><svg class="glyph" aria-hidden="true"><use href="#i-plus"></use></svg>New chat folder</button>
+    <button type="button" class="folder-choice" id="local-folder" hidden><svg class="glyph" aria-hidden="true"><use href="#i-folder"></use></svg>Choose a folder on this Mac…</button>
+    <small id="native-note" hidden>Host folders are private. Tools use your access to files.</small>
+  </dialog>`;
+
+export function projectPicker(dialog, projectBase, listProjects, choose) {
   const search = dialog.querySelector('input'), path = dialog.querySelector('output');
   const list = dialog.querySelector('ul'), status = dialog.querySelector('[role=status]');
   const [close, back, use, more] = dialog.querySelectorAll('button');
@@ -166,6 +194,7 @@ function projectPicker(dialog, projectBase, listProjects, choose) {
     }
   };
   let folder = '', cursor, revision = 0;
+  dialog.onclose = () => { revision++; };
   async function load(next, append = false) {
     const current = ++revision;
     if (list.contains(document.activeElement) || document.activeElement === more || (document.activeElement === back && !next)) search.focus();
@@ -222,7 +251,9 @@ export function newChatComposer({hosted, personal, modelOnly=false, hostFolders=
   panel.id = 'chat-draft'; panel.hidden = true;
   panel.setAttribute('aria-labelledby', 'draft-title');
   panel.innerHTML = `<div class="draft-welcome"><h1 id="draft-title">What are you working on?</h1>
-    <button id="draft-direct" type="button" class="home-link" hidden>Message someone</button></div>
+    <button id="draft-direct" type="button" class="control" aria-controls="chats" hidden>
+      <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 13a5 5 0 0 1-5 5H9l-6 4V8a5 5 0 0 1 5-5h8a5 5 0 0 1 5 5zM8 9h8M8 13h5"/></svg>
+      Message someone</button></div>
     <form class="draft-form"><div class="draft-card">
     <div class="chat-context draft-context" role="group" aria-label="Chat context">
       <div id="draft-destination"></div>
@@ -257,20 +288,7 @@ export function newChatComposer({hosted, personal, modelOnly=false, hostFolders=
       <footer><button type="button" class="home-link">Cancel</button><button class="control">Open link</button></footer>
     </form>
   </dialog>
-  <dialog id="draft-project-dialog" class="project-picker" aria-label="Choose a folder">
-    <header class="picker-search"><svg class="glyph" aria-hidden="true"><use href="#i-search"></use></svg>
-      <input id="project-filter" type="search" aria-label="Search folders" placeholder="Search folders" autocomplete="off" spellcheck="false" autofocus>
-      <button type="button" aria-label="Close folder picker">×</button></header>
-    <div class="folder-location" id="project-location">
-      <button type="button" aria-label="Parent folder" title="Parent folder">←</button><output></output>
-      <button type="button" class="text-button">Use this folder</button></div>
-    <ul aria-label="Folders"></ul><p role="status"></p>
-    <footer><button type="button" class="text-button" hidden>More folders</button></footer>
-    <div id="draft-environment" role="group" aria-label="Locations on this host" hidden></div>
-    <button type="button" class="folder-choice" id="new-isolated" hidden><svg class="glyph" aria-hidden="true"><use href="#i-plus"></use></svg>New chat folder</button>
-    <button type="button" class="folder-choice" id="local-folder" hidden><svg class="glyph" aria-hidden="true"><use href="#i-folder"></use></svg>Choose a folder on this Mac…</button>
-    <small id="native-note" hidden>Host folders are private. Tools use your access to files.</small>
-  </dialog>`;
+  ${projectDialogHTML}`;
   document.getElementById('workspace').after(panel);
   const find = id => panel.querySelector('#'+id);
   const current = hosted?.spaces.find(space => space.id === hosted.space);

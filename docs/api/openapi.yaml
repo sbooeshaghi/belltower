@@ -8052,6 +8052,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "Require this revision to update settings or admit new work. A mismatch returns 409. Previously admitted messages retain their receipts.",
+            "in": "query",
+            "name": "expected_settings_revision",
+            "schema": {
+              "minimum": 0,
+              "type": "integer"
+            }
           }
         ],
         "requestBody": {
@@ -10012,6 +10021,15 @@
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "description": "Require this revision to update settings or admit new work. A mismatch returns 409. Previously admitted messages retain their receipts.",
+            "in": "query",
+            "name": "expected_settings_revision",
+            "schema": {
+              "minimum": 0,
+              "type": "integer"
             }
           },
           {

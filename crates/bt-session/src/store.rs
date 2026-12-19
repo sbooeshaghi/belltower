@@ -1587,8 +1587,11 @@ impl SqliteSessionStore {
             None,
             None,
             None,
-            None.into(),
-            Some((revision, effort)),
+            bt_core::SessionRouteSelection {
+                expected_settings_revision: Some(revision),
+                ..Default::default()
+            },
+            Some(effort),
         )
     }
 
@@ -1601,9 +1604,10 @@ impl SqliteSessionStore {
         model_id: Option<Option<String>>,
         tool_mode: Option<SessionToolMode>,
         route: bt_core::SessionRouteSelection,
-        reasoning: Option<(u64, Option<bt_core::ThinkingEffort>)>,
+        reasoning: Option<Option<bt_core::ThinkingEffort>>,
     ) -> Result<CommittedSessionSettingsUpdate> {
         let bt_core::SessionRouteSelection {
+            expected_settings_revision,
             provider_endpoint,
             picker_retention,
         } = route;
@@ -1629,6 +1633,9 @@ impl SqliteSessionStore {
             .optional()
             .map_err(storage_error)?
             .ok_or_else(|| BelltowerError::InvalidState("session not found".to_owned()))?;
+        if expected_settings_revision.is_some_and(|revision| revision != current.3) {
+            return Err(BelltowerError::SettingsChanged);
+        }
         let settings_revision_id = current.3.checked_add(1).ok_or_else(|| {
             BelltowerError::InvalidState("session settings revision exhausted".to_owned())
         })?;
@@ -1642,11 +1649,6 @@ impl SqliteSessionStore {
         } else {
             current.4.clone()
         };
-        if reasoning.is_some_and(|(revision, _)| revision != current.3) {
-            return Err(BelltowerError::InvalidState(
-                "Chat settings changed. Choose the reasoning level again.".into(),
-            ));
-        }
         let route_changed = connection_id.as_ref().is_some_and(|id| *id != current.0)
             || model_id.as_ref().is_some_and(|id| *id != current.1)
             || provider_endpoint != current.4;
@@ -1665,7 +1667,7 @@ impl SqliteSessionStore {
                 tool_mode: session_tool_mode_to_str(tool_mode).to_owned(),
             },
         );
-        if let Some((_, effort)) = reasoning {
+        if let Some(effort) = reasoning {
             event.attributes.insert(
                 bt_core::REASONING_EFFORT_ATTRIBUTE.into(),
                 serde_json::to_value(effort)?,

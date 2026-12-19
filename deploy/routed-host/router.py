@@ -22,6 +22,7 @@ from site_config import ORCID_ID, ORCID_SITES, https_origin
 from relay import PIN, Relay
 from enrollment import Registry, enroll_routes
 import account_keys
+import inbox
 from native_account import NativeAccounts
 
 SESSION = "__Host-opensci-route"
@@ -40,6 +41,10 @@ def chat_client(assets, build):
              if re.fullmatch(r"[A-Za-z0-9-]+\.(?:mjs|css|woff2)", p.name) and p.is_file()}
     for name in ("bootstrap.mjs", "home.mjs", "invitation.mjs", "transport.mjs", "account-keys.mjs"):
         files[name] = HERE / name
+    for path in HERE.glob("inbox*.mjs"):
+        if re.fullmatch(r"inbox[-a-z]*\.mjs", path.name):
+            files[path.name] = path
+    files["inbox.css"] = HERE / "inbox.css"
     for name in ("workspace-tls.js", "workspace-tls_bg.wasm"):
         if (build / name).is_file():
             files[name] = build / name
@@ -70,9 +75,17 @@ def chat_client(assets, build):
         'href="/workspace.css"', f'href="{base}assets/style.css"').replace(
         'href="/workspace/sather/', 'href="/connect/sather/').replace(
         'href="/workspace/', f'href="{base}assets/').replace(
-        'src="/workspace/app.mjs"', f'src="{base}bootstrap.mjs"').replace(
-        'action="/auth/logout"', 'action="/connect/logout"').replace('</head>', links + '</head>')
-    return base, index, serve
+        'action="/auth/logout"', 'action="/connect/logout"')
+
+    def page(module, head, controls=""):
+        return (index.replace('src="/workspace/app.mjs"', f'src="{base}{module}"')
+                .replace('<!-- routed-head -->', head)
+                .replace('<!-- routed-controls -->', controls))
+
+    hosted = page("bootstrap.mjs", links)
+    conversations = page("inbox.mjs", f'<link rel="stylesheet" href="{base}inbox.css">',
+                         (HERE / 'inbox.html').read_text(encoding='utf-8'))
+    return base, hosted, conversations, serve
 
 
 def set_cookie(response, name, value, age):
@@ -166,9 +179,13 @@ def application(config, assets, build, *, signin=None):
 
     async def login(request):
         target = request.path.rsplit("/", 1)[1]
-        pin = target if target in ("desktop", "account", "keys", "device") else host_id(request)
+        pin = target if target in ("desktop", "account", "keys", "device", "messages") else host_id(request)
         binding = secrets.token_urlsafe(32)
-        flow = flows.put({"binding": digest(binding), "pin": pin}, 600)
+        # A room is a destination only. The journal checks membership after login.
+        room = request.query.get("room") if pin == "messages" else None
+        if room is not None and not re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", room):
+            room = "unavailable"
+        flow = flows.put({"binding": digest(binding), "pin": pin, "room": room}, 600)
         redirect = web.HTTPFound(signin.authorize(origin, "route." + flow, ""))
         set_cookie(redirect, FLOW, binding, 600)
         raise redirect
@@ -184,6 +201,8 @@ def application(config, assets, build, *, signin=None):
         if "error" in request.query:
             # Retry must be explicit. A pending invitation may otherwise start login again.
             target = flow["pin"]  # validated route name or a registered host fingerprint
+            if flow["room"]:
+                target += "?room=" + flow["room"]
             response = web.HTTPUnauthorized(content_type="text/html", text=(
                 '<!doctype html><html lang="en"><meta charset="utf-8"><title>Sign-in cancelled · OpenSci</title>'
                 '<meta name="viewport" content="width=device-width, initial-scale=1">'
@@ -208,8 +227,10 @@ def application(config, assets, build, *, signin=None):
         token = sessions.put({"sub": subject, "name": native.names[subject],
                               "connection": connection, "ended": asyncio.Event()}, 43200)
         path = "/connect/" + flow["pin"]
-        if flow["pin"] not in ("account", "desktop", "keys", "device"):
+        if flow["pin"] not in ("account", "desktop", "keys", "device", "messages"):
             path += "/workspace"
+        if flow["room"]:
+            path += "#" + flow["room"]
         redirect = web.HTTPSeeOther(path)
         set_cookie(redirect, FLOW, "", 0)
         set_cookie(redirect, SESSION, token, 43200)
@@ -254,7 +275,7 @@ def application(config, assets, build, *, signin=None):
 
     # Only installation-owned code reaches the guest's browser. Workspace documents
     # and tool output stay data consumed by that code.
-    base, index, public_asset = chat_client(assets, build)
+    base, index, conversations, public_asset = chat_client(assets, build)
 
     async def workspace(request):
         host_id(request)
@@ -264,6 +285,8 @@ def application(config, assets, build, *, signin=None):
         return web.FileResponse(HERE / "home.html")
 
     async def health(request):
+        if request.query.get("require") == "messages" and journal is None:
+            raise web.HTTPServiceUnavailable(text="Account messaging is unavailable.")
         return web.json_response({"status": "ok", "service": "belltower-router"})
 
     async def installer(request):
@@ -322,13 +345,16 @@ def application(config, assets, build, *, signin=None):
     relay = Relay(registry, account, origin)
     issuer = ORCID_SITES[config.get("environment", "production")]
     path = config.get("host_registry")
+    journal = inbox.load(build, path, origin, issuer)
+    app.add_routes(inbox.routes(journal, account, same_origin, conversations))
     vault = account_keys.AccountKeys(registry.db, config.get("account_key_file", str(path) + ".keys"), issuer) if path else None
     native = NativeAccounts(registry, issuer, vault, end_browser_sessions)
     app.add_routes(native.routes(account, same_origin, web_session, getattr(signin, "full_name", None)))
     app.add_routes(account_keys.routes(vault, account, same_origin))
     app.cleanup_ctx.append(resources)
     app.on_response_prepare.append(headers)
-    app.add_routes(relay.routes() + enroll_routes(origin, registry, relay, account, same_origin, Expiring(2048)) + [
+    app.add_routes(relay.routes() + enroll_routes(origin, registry, relay, account, same_origin, Expiring(2048),
+                                                 messaging=journal is not None) + [
         web.get("/", home), web.get("/health", health), web.get("/install.sh", installer),
         web.get("/download/", download_page),
         web.get(r"/download/{name:style\.css|download\.mjs}", download_page),
@@ -343,6 +369,7 @@ def application(config, assets, build, *, signin=None):
         web.get("/connect/login/device", login),
         web.get("/connect/login/account", login),
         web.get("/connect/login/keys", login),
+        web.get("/connect/login/messages", login),
         web.get("/connect/account", home), web.get("/connect/keys", home),
         web.get("/auth/callback", callback), web.post("/connect/logout", logout),
         web.post("/connect/grant/{pin:" + PIN + "}", grant),

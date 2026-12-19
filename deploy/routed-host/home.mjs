@@ -93,6 +93,7 @@ if (typeof document !== 'undefined' && document.getElementById('account-tools'))
     }
     $('login').hidden = $('welcome').hidden = true;
     $('name').textContent = name || subject;
+    $('messages').hidden = !next.messaging;
     document.title = (showKeys ? 'API keys and devices' : 'Your hosts')+' · OpenSci';
     const list = $('hosts');
     list.replaceChildren();

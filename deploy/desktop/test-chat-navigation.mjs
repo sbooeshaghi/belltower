@@ -378,11 +378,30 @@ try {
     session_id:labChat,branch_id:branch,turn_id:turn,occurred_at:[2026,1,0,0,0,0,0,0,0],payload}));
   // Starting a private conversation neither creates a project nor publishes a draft.
   await page.goto(site+workspace(host,first)+'#new-chat');
-  await page.locator('#draft-direct').click();
+  const messageSomeone = page.getByRole('button',{name:'Message someone',exact:true});
   const findPerson = page.getByRole('searchbox',{name:'Find a person'});
+  await page.locator('#notifications').click();
+  await page.locator('#notification-list').waitFor();
+  await messageSomeone.click();
+  await findPerson.waitFor();
+  assert.ok(await findPerson.evaluate(field => field.matches(':focus')));
+  assert.equal(await page.locator('#notification-list').isVisible(),false);
+  await findPerson.press('Escape');
+  assert.ok(await messageSomeone.evaluate(button => button.matches(':focus')));
+  await page.setViewportSize({width:390,height:740});
+  await page.locator('#sidebar').waitFor({state:'hidden'});
+  await messageSomeone.focus();
+  await messageSomeone.press('Enter');
+  await findPerson.waitFor();
+  assert.ok(await findPerson.evaluate(field => field.matches(':focus')));
+  await findPerson.press('Escape');
+  await messageSomeone.waitFor();
+  assert.ok(await messageSomeone.evaluate(button => button.matches(':focus')));
+  await messageSomeone.press('Enter');
   await findPerson.fill('Saved');
   await page.getByRole('button',{name:/^Saved messages · Host/}).click();
   await page.locator('#direct-title').getByText('Saved messages').waitFor();
+  await page.setViewportSize({width:1280,height:800});
   assert.equal(await page.locator('#direct-share').isVisible(),false);
   assert.equal(await page.locator('#show-details').isVisible(),false);
   assert.equal(await page.locator('#chats').getByText('Saved messages').count(),0);
@@ -720,6 +739,8 @@ try {
     {TurnStarted:{turn_id:turn}},...read('plate.csv',plate),...read('protocol.md','Count each well once.'),
     message('Assistant','Agent','The control wells averaged **13 counts** and the treated wells averaged **21 counts**. Both treated wells had higher counts than either control.'),
     {TurnFinished:{status:'completed'}});
+  const linked = {...session(randomUUID(),'Linked execution'),account_task:true,updated_at:'2026-12-04'};
+  sessions[host][first].push(linked);
   await open(host,first,labChat);
   await page.locator('#title').getByText('Lab notes').waitFor();
   await page.locator('.message.user .message-meta').getByText('Sina Test',{exact:true}).waitFor();
@@ -733,6 +754,9 @@ try {
   assert.equal(await chatList.getByText('Saved messages').count(),0,'An empty self-DM is not a recent chat');
   await chatList.getByRole('button',{name:'Find a chat'}).click();
   const peopleSearch = chatList.getByRole('searchbox');
+  await peopleSearch.fill('Agent task');
+  await chatList.getByText('Linked execution',{exact:true}).waitFor();
+  sessions[host][first].splice(sessions[host][first].indexOf(linked),1);
   await peopleSearch.fill('Lior');
   assert.equal(await chatList.getByRole('button',{name:/^Direct message with Lior/}).count(),1);
   await peopleSearch.fill('Saved');

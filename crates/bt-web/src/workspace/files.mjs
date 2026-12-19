@@ -54,7 +54,10 @@ export async function fileView(path, blob, size) {
   const url = full ? URL.createObjectURL(blob.slice(0,blob.size,(ext === 'svg' ? null : mime) || 'application/octet-stream')) : null;
   let caption = '';
   if (!size) fragment.append(node('p','Empty file'));
-  else if (mime && full && (ext !== 'pdf' || navigator.pdfViewerEnabled)) {
+  else if (full && ext === 'pdf' && (!navigator.pdfViewerEnabled || navigator.userAgent.includes('BelltowerDesktop/Messages'))) {
+    // The isolated messaging view does not allow subframe navigation.
+    fragment.append(node('p','Download this PDF to open it.'));
+  } else if (mime && full) {
     const tag = mime.startsWith('image/') ? 'img' : ext === 'pdf' ? 'iframe' : mime.split('/')[0];
     const item = node(tag);
     item.src = ext === 'svg' ? await svgImage(blob) : url;

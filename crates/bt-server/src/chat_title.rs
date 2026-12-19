@@ -7,20 +7,12 @@ use bt_runtime::TurnExecutionAdapters;
 use futures_util::StreamExt;
 use std::time::Duration;
 
-#[derive(serde::Deserialize)]
-pub(super) struct MessageOptions {
-    #[serde(default)]
-    auto_title: bool,
-}
-
-impl MessageOptions {
-    pub fn opening(&self, message: &Message) -> Option<(MessageId, String)> {
-        if !self.auto_title {
-            return None;
-        }
-        let text = message.text_parts().next()?.trim();
-        (!text.is_empty()).then(|| (message.message_id, text.chars().take(1024).collect()))
+pub(super) fn opening(auto_title: bool, message: &Message) -> Option<(MessageId, String)> {
+    if !auto_title {
+        return None;
     }
+    let text = message.text_parts().next()?.trim();
+    (!text.is_empty()).then(|| (message.message_id, text.chars().take(1024).collect()))
 }
 
 pub(super) fn suggest(

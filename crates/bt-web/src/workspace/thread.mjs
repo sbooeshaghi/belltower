@@ -239,7 +239,7 @@ export function conversation(events, display = id => id, reportSources, queueHea
       }
     } else if (tag === 'TurnFinished') {
       paused = data.status === 'failed';
-      add({type:'finish', event, status:data.status});
+      add({type:'finish', event, status:data.status, reason:data.finish_reason ?? null});
     }
   }
   // Only unresolved items need a bubble. Dispatch commits the actual message

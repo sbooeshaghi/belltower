@@ -42,7 +42,8 @@ function providerRow(view, target) {
     $('secret').focus();
   };
   remove.onclick = () => {
-    if (confirm('Remove the '+purpose+' key for '+target.id+' from all installations?')) {
+    const scope = target.kind === 'model' ? ' and any linked model connection' : '';
+    if (confirm('Remove the '+purpose+' key for '+target.id+scope+' from all installations?')) {
       cancelEdit();
       void change(view,'keys/remove',{target});
     }

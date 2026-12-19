@@ -2,20 +2,21 @@ import {element} from './dom.mjs';
 
 // Keep a PTY when another tray tab is selected. Closing its tab or leaving the
 // task ends it. A recording never creates a terminal.
-export function workspaceTerminals(live, currentRoot, participant) {
+export function workspaceTerminals(current) {
   const opened = new Map();
   let active;
   function close(page) {
     const shell = opened.get(page);
     if (!shell) return;
     opened.delete(page);
-    if (shell.id) void live.json(shell.path+'/'+shell.id,{...shell.owner,action:'close'}).catch(() => {});
+    if (shell.id) void shell.live.json(shell.path+'/'+shell.id,{...shell.owner,action:'close'}).catch(() => {});
     shell.stop.abort(); shell.size?.disconnect(); shell.term?.dispose();
     if (active === shell) active = null;
   }
   function reset() { for (const page of opened.keys()) close(page); }
   window.addEventListener('pagehide',reset);
   async function attach(shell) {
+    const {live} = shell;
     const [{Terminal},{FitAddon}] = await Promise.all([import('./xterm.mjs'),import('./xterm-fit.mjs')]);
     if (shell.stop.signal.aborted) return;
     const term = shell.term = new Terminal({fontSize:13,scrollback:1500,cursorBlink:true,
@@ -84,12 +85,12 @@ export function workspaceTerminals(live, currentRoot, participant) {
     show(page, panel) {
       let shell = opened.get(page);
       if (!shell) {
-        const root = currentRoot(), node = element('div',null,'workspace-terminal');
+        const {root,live,participant} = current(), node = element('div',null,'workspace-terminal');
         const screen = element('div',null,'terminal-screen'), status = element('small','Opening terminal…','terminal-status');
         screen.setAttribute('aria-label','Project terminal'); status.setAttribute('role','status');
         node.append(screen,status);
-        shell = {node,screen,status,path:'/sessions/'+root.session.session_id+'/terminal',
-          owner:{branch_id:root.branch,participant:participant()},stop:new AbortController()};
+        shell = {live,node,screen,status,path:'/sessions/'+root.session.session_id+'/terminal',
+          owner:{branch_id:root.branch,participant},stop:new AbortController()};
         opened.set(page,shell); active = shell; panel.append(node);
         void attach(shell).catch(error => { if (!shell.stop.signal.aborted) shell.status.textContent = error.message; });
       } else {

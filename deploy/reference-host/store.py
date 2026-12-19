@@ -56,6 +56,9 @@ CREATE TABLE IF NOT EXISTS readers (
     root TEXT NOT NULL REFERENCES chats, subject TEXT NOT NULL REFERENCES accounts,
     PRIMARY KEY(root, subject)
 );
+CREATE TABLE IF NOT EXISTS account_tasks (
+    root TEXT PRIMARY KEY REFERENCES chats ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS human_chats (
     root TEXT PRIMARY KEY REFERENCES chats ON DELETE CASCADE
 );
@@ -552,6 +555,9 @@ class Store:
             if chat:
                 root = chat[0]
                 db.execute("INSERT OR IGNORE INTO chat_guests VALUES (?,?)", (root, subject))
+                # Sharing ends private return permanently, even if a guest leaves.
+                db.execute("""DELETE FROM account_tasks WHERE root=? AND EXISTS (
+                              SELECT 1 FROM chats WHERE root=? AND creator<>?)""", (root, root, subject))
                 return db.execute("SELECT workspace FROM chats WHERE root=?", (root,)).fetchone()[0], root
             row = db.execute(
                 "DELETE FROM invites WHERE digest=? AND expires>? RETURNING workspace,expires",
@@ -615,7 +621,27 @@ class Store:
                 "SELECT root FROM human_chats JOIN chats USING(root) WHERE workspace=?", (workspace,)
             )}
 
-    def register_chat(self, workspace, root, subject, audience, *, receipt=None, people_only=False):
+    def account_tasks(self, workspace):
+        with self.connect() as db:
+            return {row[0] for row in db.execute(
+                "SELECT root FROM account_tasks JOIN chats USING(root) WHERE workspace=?", (workspace,)
+            )}
+
+    @staticmethod
+    def private_task(db, workspace, root, subject):
+        # Read the grant and actual audience in one snapshot. A private task
+        # is a particular owner-created chat, not any chat with one reader.
+        return db.execute(
+            """SELECT 1 FROM account_tasks JOIN chats USING(root)
+               JOIN workspaces ON workspaces.id=chats.workspace
+               JOIN members USING(workspace) JOIN readers USING(root,subject)
+               WHERE workspace=? AND root=? AND shared=0 AND creator=owner AND owner=subject AND subject=?
+               AND NOT EXISTS (SELECT 1 FROM readers WHERE root=? AND subject<>?)
+               AND NOT EXISTS (SELECT 1 FROM chat_guests WHERE root=? AND subject<>?)""",
+            (workspace, root, subject, root, subject, root, subject),
+        ).fetchone() is not None
+
+    def register_chat(self, workspace, root, subject, audience, *, receipt=None, people_only=False, account_task=False):
         # None is workspace-wide; an empty list is creator-only.
         if audience is not None and (
             not isinstance(audience, list)
@@ -637,6 +663,8 @@ class Store:
                 "INSERT INTO chats VALUES (?,?,?,?)",
                 (root, workspace, subject, int(audience is None)),
             )
+            if account_task:
+                db.execute("INSERT INTO account_tasks VALUES (?)", (root,))
             if people_only:
                 db.execute("INSERT INTO human_chats VALUES (?)", (root,))
             if audience is not None:

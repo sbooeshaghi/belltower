@@ -215,7 +215,13 @@ async function start() {
     return;
   }
   async function open() {
-    configureWorkspaceTransport(sessionRequest(request,host.connection), location.pathname, (await directoryAccount)?.subject);
+    const directory = await directoryAccount;
+    let messages;
+    if (directory?.messaging && directory.connection === host.connection && directory.subject === (account.orcid || account.subject)) {
+      const {accountDirectory} = await import('./inbox-directory.mjs');
+      messages = accountDirectory(directory);
+    }
+    configureWorkspaceTransport(sessionRequest(request,host.connection), location.pathname, directory?.subject, messages);
     if (!/BelltowerDesktop\/2\b/.test(navigator.userAgent))
       bindBrowserLogout(document.getElementById('signout'));
     openWorkspace();

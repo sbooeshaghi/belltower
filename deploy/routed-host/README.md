@@ -46,7 +46,16 @@ Router maintainers build the browser transport with Rust, a WebAssembly-capable 
 ```sh
 rustup target add wasm32-unknown-unknown
 deploy/routed-host/build-browser "$PWD/deploy/routed-host/build"
+deploy/routed-host/build-inbox "$PWD/deploy/routed-host/build"
 ```
+
+Build the account chat extension **on the router platform** with CPython 3.10 or later. Set `PYTHON` to the service interpreter if needed. The script checks the import before replacing `bt_inbox.so`. The native library and `host_registry` enable Messages together. A missing library leaves the existing authenticated host routes usable with Messages disabled. Deploy `inbox.py`, `inbox.html`, `inbox.css` and the `inbox*.mjs` modules with the matching shared workspace assets. The router builds the account chat page from the shared chat shell at startup, even when messaging is disabled.
+
+Account chats work without a connected host. An addressed agent request uses the existing pinned connection to the sender's host. The requesting device returns the committed answer to the chat. See [how to add an agent](../../docs/collaboration.md#add-an-agent-to-the-conversation).
+
+For installations that offer Messages, check `GET /health?require=messages` after restart. It returns 503 when the journal is unavailable. The ordinary health endpoint remains usable on host-only installations. Verify that an authenticated `GET /connect/desktop/account` reports `messaging: true`, then use a disposable account to send and reopen a saved message. Test this before inviting real contacts. The local equivalents are `test_inbox.py`, `test_inbox_browser.py`, `test_inbox_chat.py` and the Mac WebKit relaunch fixture.
+
+Use a private directory with protected backups for `<host_registry>.inbox`. Keep all database sidecars together when stopped or use a live SQLite backup. Test restoration with the same configured origin and issuer before rollout. [Storage, device trust and verification](../../docs/architecture/account-messages.md)
 
 Deploy the generated JavaScript and Wasm together with `transport.mjs`, `bootstrap.mjs` and the workspace UI from the same release. Restart the router after changing these files. It takes a snapshot at startup and gives the shipped client a content-based URL so browsers can reuse it between hosts. Reload open chat tabs to use the new build. Account, grant and host responses remain uncached.
 

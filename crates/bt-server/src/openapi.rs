@@ -92,6 +92,14 @@ fn operation(route: &RouteSpec) -> Value {
         parameters.push(json!({"name":"q","in":"query","required":true,"schema":{"type":"string","minLength":1,"maxLength":512}}));
         parameters.push(json!({"name":"before","in":"query","description":"Exclusive journal sequence from the preceding response","schema":{"type":"integer","format":"int64"}}));
     }
+    if route.method == HttpMethod::Post
+        && matches!(
+            route.path,
+            "/sessions/{session_id}" | "/sessions/{session_id}/message"
+        )
+    {
+        parameters.push(json!({"name":"expected_settings_revision","in":"query","schema":{"type":"integer","minimum":0},"description":"Require this revision to update settings or admit new work. A mismatch returns 409. Previously admitted messages retain their receipts."}));
+    }
     if route.path == "/sessions/{session_id}/message" {
         parameters.push(json!({"name":"auto_title","in":"query","schema":{"type":"boolean","default":false},"description":"Allow one background model call for the first message to suggest a listing title outside the conversation."}));
     }

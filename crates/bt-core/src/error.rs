@@ -107,6 +107,8 @@ pub enum BelltowerError {
     Tool(String),
     #[error("protocol error: {0}")]
     Protocol(String),
+    #[error("Chat settings changed. Review the model and provider before trying again.")]
+    SettingsChanged,
     #[error("storage error: {0}")]
     Storage(String),
     #[error("not found: {0}")]
@@ -148,7 +150,7 @@ impl BelltowerError {
             | Self::ProviderCatalogUnreachable
             | Self::Provider(_) => ErrorClass::Provider,
             Self::Tool(_) => ErrorClass::Tool,
-            Self::Protocol(_) | Self::Json(_) => ErrorClass::Protocol,
+            Self::Protocol(_) | Self::SettingsChanged | Self::Json(_) => ErrorClass::Protocol,
             Self::Storage(_) => ErrorClass::Storage,
             Self::NotFound(_) => ErrorClass::NotFound,
             Self::Runtime(_)
@@ -175,6 +177,7 @@ impl BelltowerError {
             Self::ProviderTimeout(_) => "provider_timeout",
             Self::Tool(_) => "tool_error",
             Self::Protocol(_) => "protocol_error",
+            Self::SettingsChanged => "settings_changed",
             Self::Storage(_) => "storage_error",
             Self::NotFound(_) => "not_found",
             Self::Runtime(_) => "runtime_error",
@@ -201,6 +204,7 @@ impl BelltowerError {
             Self::ProviderCatalogHttp(status) => *status >= 500 || *status == 429,
             Self::ProviderCatalogUnreachable => true,
             Self::NotFound(_)
+            | Self::SettingsChanged
             | Self::ProviderLimit(ProviderLimit::Billing | ProviderLimit::Authentication, _) => {
                 false
             }

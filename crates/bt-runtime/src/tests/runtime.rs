@@ -3603,7 +3603,13 @@ async fn queued_follow_up_keeps_enqueued_settings_revision_and_image_after_resta
     let message_id = follow_up.message_id;
     assert_eq!(
         runtime
-            .admit_user_message(&session, &branch, follow_up)
+            .admit_user_message_with_participants(
+                &session,
+                &branch,
+                follow_up,
+                None,
+                Some(session.settings_revision_id),
+            )
             .unwrap(),
         UserMessageAdmission::Queued { position: 1 }
     );
@@ -3639,6 +3645,18 @@ async fn queued_follow_up_keeps_enqueued_settings_revision_and_image_after_resta
     );
     assert_eq!(updated.connection_id, ConnectionId::new("local"));
     assert_eq!(updated.model_id.as_deref(), Some("local-model"));
+    // The caller's snapshot still matches its expectation, but the store
+    // changed before commit. Admission must not retry with the new provider.
+    assert!(matches!(
+        runtime.admit_user_message_with_participants(
+            &session,
+            &branch,
+            Message::text(Role::User, "Do not reroute"),
+            None,
+            Some(session.settings_revision_id),
+        ),
+        Err(bt_core::BelltowerError::SettingsChanged)
+    ));
     let queued = runtime
         .events_of_kind(
             session.session_id,

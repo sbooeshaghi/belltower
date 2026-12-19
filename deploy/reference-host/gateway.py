@@ -12,6 +12,7 @@ import sqlite3
 import time
 import uuid
 import weakref
+from contextlib import nullcontext
 from functools import partial
 from pathlib import Path
 from urllib.parse import unquote, urlencode
@@ -706,6 +707,9 @@ async def chat_listing(request, space, sessions, *, activity, incoming=None, age
     roots = store.visible(space, subject)
     humans = store.human_chats(space)
     counts = store.chat_sizes(space)
+    # A linked execution is searchable evidence, not a second conversation.
+    # Once explicitly shared it is an ordinary hosted chat in its own right.
+    linked = {root for root in store.account_tasks(space) if counts.get(root) == 1}
     workers = request.app["workers"]
     restricted = restricted_workspace(workers, space, subject, request.app["initial_owner"], not members)
     invited = store.invited_chats(space, subject) if restricted else set()
@@ -715,6 +719,8 @@ async def chat_listing(request, space, sessions, *, activity, incoming=None, age
         if root not in roots:
             continue
         row = dict(session, people_only=root in humans, human_count=counts[root])
+        if root in linked:
+            row["account_task"] = True
         if root in invited:
             row.update(chat_invitation_access(workers, space, root, row["people_only"]))
         rows.append(row)
@@ -737,7 +743,7 @@ async def chat_listing(request, space, sessions, *, activity, incoming=None, age
             if seq is not None:
                 result["direct_incoming"][peers[root]] = seq
         if incoming is not None:
-            result["incoming"] = {root: seq for root, seq in incoming.items() if root in roots}
+            result["incoming"] = {root: seq for root, seq in incoming.items() if root in roots and root not in linked}
             if agent_replies is not None:
                 result["agent_replies"] = {
                     root: seq for root, seq in result["incoming"].items()
@@ -832,7 +838,9 @@ async def proxy_workspace(request):
     direct = store.direct_readers(space, target[1], subject) if target and not visible else []
     messaging = opening or (target and not visible and store.host_direct(target[1]))
     if opening:
-        peer = (await request.json())["peer"]
+        fields = await request.json()
+        peer = fields["peer"]
+        include_window = fields.get("window") is True
         root = store.direct_root(space, subject, peer)
     elif messaging and not direct:
         raise web.HTTPNotFound()
@@ -963,12 +971,19 @@ async def proxy_workspace(request):
                         return created
                     root = store.direct_root(space, subject, peer, register=reserved)
         location = await native_json("sessions/" + root + "/location")
-        identity(request)
+        if location["root_session_id"] != root:
+            raise PermissionError()
+        reauthorize()
         if not store.direct_readers(space, root, subject):
             raise PermissionError()
+        result = {"session_id": root, "branch_id": location["active_branch_id"]}
+        if include_window:
+            result["window"] = await native_json("sessions/" + root + "/chat/window")
+            reauthorize()
+            if not store.direct_readers(space, root, subject):
+                raise PermissionError()
         archives = store.direct_archives(subject, peer, shared_only="device_account" not in request)
-        return web.json_response({"session_id": root, "branch_id": location["active_branch_id"],
-                                  "archives": archives})
+        return web.json_response({**result, "archives": archives})
     if (method, path) == ("POST", "sessions"):
         data = await request.json()
         if not isinstance(data, dict):
@@ -981,6 +996,12 @@ async def proxy_workspace(request):
         if not isinstance(people_only, bool):
             raise web.HTTPBadRequest()
         people_only = people_only or text_only
+        account_task = data.pop("account_task", False)
+        if not isinstance(account_task, bool) or (account_task and (not owner or people_only or readers != [])):
+            raise web.HTTPBadRequest(text="Agent tasks require an owner-only chat.")
+        if account_task and not any(row["id"] == space and row["owner"] == subject
+                                    for row in store.workspaces(subject)):
+            raise PermissionError()
         if host_files and readers != []:
             raise web.HTTPForbidden(text="Choose an isolated folder to invite people.")
         members = {r["subject"] for r in store.members(space, subject)}
@@ -1005,7 +1026,7 @@ async def proxy_workspace(request):
             connection_id=selected_connection(data.get("connection_id")),
             approval_mode="prompt",
         )
-        fingerprint = digest(json.dumps([body, readers, people_only], sort_keys=True))
+        fingerprint = digest(json.dumps([body, readers, people_only, account_task], sort_keys=True))
         async with request.app["chat_creation"].setdefault((space, subject), asyncio.Lock()):
             reauthorize()
             request_id = request_id or str(uuid.uuid4())
@@ -1034,8 +1055,9 @@ async def proxy_workspace(request):
                 new["session"]["people_only"] = True
             receipt = (request_id, fingerprint, json.dumps(new))
             store.register_chat(space, new["session"]["session_id"], subject, readers,
-                                receipt=receipt, people_only=people_only)
+                                receipt=receipt, people_only=people_only, account_task=account_task)
         return web.json_response(new)
+    private = False
     catalog = re.fullmatch(r"models/connections/([A-Za-z0-9][A-Za-z0-9._-]{0,127})(?:/endpoints)?", path)
     if not (method == "GET" and (path == "connections" or catalog and (owner or catalog[1] == connection))):
         if not target:
@@ -1063,6 +1085,13 @@ async def proxy_workspace(request):
         workspace_members = reauthorize()
         if (space, root) in request.app["deleting_chats"]:
             raise PermissionError()
+        private = request.query.get("private") == "1"
+        if private:
+            if direct or not owner or request.query.get("private_root", session) != root:
+                raise PermissionError()
+            with store.connect() as db:
+                if not store.private_task(db, space, root, subject):
+                    raise web.HTTPForbidden(text="This task is no longer private. Open it on the host.")
         if direct:
             readers = store.direct_readers(space, root, subject)
             if not readers:
@@ -1115,6 +1144,9 @@ async def proxy_workspace(request):
                         raise web.HTTPForbidden(text="Mention @agent to ask it to run tools here.")
                 msg.pop("participant", None)
             if action == "approve":
+                # The gateway checked the displayed branch above. The
+                # controller uses the immutable approval sequence.
+                body.pop("branch_id", None)
                 decision = body["decision"]
                 if not isinstance(decision, dict) or list(decision) not in (
                     ["Approved"],
@@ -1133,7 +1165,7 @@ async def proxy_workspace(request):
     async with http.request(
         method,
         backend + "/" + path,
-        params=request.query,
+        params=[(key, value) for key, value in request.query.items() if key not in ("private", "private_root")],
         headers=auth,
         allow_redirects=False,
         **args,
@@ -1154,10 +1186,18 @@ async def proxy_workspace(request):
                 )
             },
         )
-        await out.prepare(request)
-        async for part in res.content.iter_any():
-            await out.write(part)
-        return out
+        # A stream can outlive its grant, including a join on another
+        # gateway. Reuse a connection, never a read transaction, so each
+        # forwarded chunk sees the latest committed access decision.
+        with store.connect() if private else nullcontext() as db:
+            if private and not store.private_task(db, space, root, subject):
+                raise web.HTTPForbidden(text="This task is no longer private. Open it on the host.")
+            await out.prepare(request)
+            async for part in res.content.iter_any():
+                if private and not store.private_task(db, space, root, subject):
+                    break
+                await out.write(part)
+            return out
 
 
 async def viewer(request):

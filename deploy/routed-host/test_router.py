@@ -51,6 +51,7 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(home.status, 200)
         self.assertIn("/connect/home.mjs", await home.text())
         self.assertEqual((await self.client.get("/connect/home.mjs")).status, 200)
+        self.assertEqual((await self.client.get("/health?require=messages")).status, 503)
         health = await self.client.get("/health")
         self.assertEqual(await health.json(), {"status": "ok", "service": "belltower-router"})
         install = await self.client.get("/install.sh", allow_redirects=False)
@@ -116,7 +117,7 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         (assets / "index.html").write_text('<script src="/workspace/app.mjs"></script>')
         leaf = assets / "thread.mjs"
         leaf.write_text("export const version = 1;")
-        before, _, serve = router.chat_client(assets, self.state)
+        before, _, _, serve = router.chat_client(assets, self.state)
         self.assertEqual(before, router.chat_client(assets, self.state)[0])
         leaf.write_text("export const version = 2;")
         self.assertNotEqual(before, router.chat_client(assets, self.state)[0])
@@ -237,7 +238,7 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         await post("refresh",dict(refresh=refreshed["refresh"]),status=401)
 
     async def test_cancelled_signin_can_retry_the_same_destination_once(self):
-        for target in (self.pin, "keys", "device"):
+        for target in (self.pin, "keys", "device", "messages?room=01010101-1122-3344-5566-123456789abc"):
             url = "/connect/login/" + target
             first = await self.client.get(url, allow_redirects=False)
             state = parse_qs(urlparse(first.headers["Location"]).query)["state"][0]
@@ -253,6 +254,16 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
             again = await self.client.get("/auth/callback",
                 params={"state": state, "code": "first"}, headers={"Cookie": cookie}, allow_redirects=False)
             self.assertEqual(again.status, 401)
+
+    async def test_messages_login_returns_only_to_the_requested_room(self):
+        room = "01010101-1122-3344-5566-123456789abc"
+        for requested, expected in [(room, room), ("other/path", "unavailable"), ("", "unavailable")]:
+            first = await self.client.get("/connect/login/messages", params={"room": requested}, allow_redirects=False)
+            state = parse_qs(urlparse(first.headers["Location"]).query)["state"][0]
+            cookie = router.FLOW + "=" + first.cookies[router.FLOW].value
+            result = await self.client.get("/auth/callback", params={"state": state, "code": "first"},
+                                           headers={"Cookie": cookie}, allow_redirects=False)
+            self.assertEqual(result.headers["Location"], "/connect/messages#" + expected)
 
     async def test_account_directory_signin_without_known_host(self):
         browser = await self.login("first", "account")

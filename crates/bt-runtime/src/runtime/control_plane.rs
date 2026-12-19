@@ -616,7 +616,7 @@ impl BelltowerRuntime {
         branch: &BranchRecord,
         message: Message,
     ) -> Result<UserMessageAdmission> {
-        self.admit_user_message_with_participants(session, branch, message, None)
+        self.admit_user_message_with_participants(session, branch, message, None, None)
     }
 
     pub fn admit_user_message_with_participants(
@@ -625,17 +625,24 @@ impl BelltowerRuntime {
         branch: &BranchRecord,
         message: Message,
         participants: Option<bt_core::ParticipantDirectory>,
+        expected_settings_revision: Option<u64>,
     ) -> Result<UserMessageAdmission> {
-        if let Some(receipt) = self
-            .store
-            .lock()
-            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?
-            .user_message_receipt(session.session_id, branch.branch_id, &message)?
-        {
-            return Ok(receipt.into());
-        }
         let mut settings_revision_id = session.settings_revision_id;
         for _ in 0..8 {
+            // A retry may recover a receipt even after settings have changed.
+            // The store also checks this revision atomically before starting
+            // or queueing work. Never follow its retry onto an unapproved route.
+            if let Some(receipt) = self
+                .store
+                .lock()
+                .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?
+                .user_message_receipt(session.session_id, branch.branch_id, &message)?
+            {
+                return Ok(receipt.into());
+            }
+            if expected_settings_revision.is_some_and(|expected| expected != settings_revision_id) {
+                return Err(bt_core::BelltowerError::SettingsChanged);
+            }
             let turn_session = self.session_for_settings_revision(session, settings_revision_id)?;
             let (connection, model_id) =
                 self.resolve_turn_settings(session.session_id, settings_revision_id)?;
