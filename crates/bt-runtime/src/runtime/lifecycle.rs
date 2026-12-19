@@ -254,6 +254,9 @@ impl BelltowerRuntime {
                             bt_core::ProviderLimit::Billing => {
                                 "Check provider credits and spending limits before continuing."
                             }
+                            bt_core::ProviderLimit::Authentication => {
+                                "Check the host’s model provider credentials before continuing."
+                            }
                         })
                     } else {
                         bt_core::BelltowerError::Runtime(format!(

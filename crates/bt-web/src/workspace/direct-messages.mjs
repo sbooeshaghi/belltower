@@ -91,7 +91,7 @@ export function directMessages({live, storageKey, roster, own, name, avatar, ent
     const signal = v.controller.signal;
     status.textContent = 'Opening conversation…';
     try {
-      const session = v.archive || await live.json('/direct', {peer:v.peer}, signal);
+      const session = v.archive || await live.json('/direct', {peer:v.peer,window:true}, signal);
       if (view !== v) return;
       if (!v.archive) {
         v.archives = session.archives || [];
@@ -103,7 +103,7 @@ export function directMessages({live, storageKey, roster, own, name, avatar, ent
       v.path = '/sessions/'+session.session_id;
       v.branch = session.branch_id;
       v.chat = sessionChat(v.client, session.session_id);
-      const page = await v.chat.window(null, signal);
+      const page = session.window ?? await v.chat.window(null, signal);
       if (view !== v) return;
       v.ready = true; v.older = page.older; v.cursor = page.cursor ?? 0;
       include(v, mergeChatEvents(page.context, page.events)); paint(v, 'end'); controls();

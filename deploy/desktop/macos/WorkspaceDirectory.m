@@ -185,6 +185,7 @@ static BOOL isChatItem(NSDictionary *item) {
                                  @"self":@([item[@"self"] isEqual:@YES]),
                                  @"humanCount":@([item[@"humanCount"] isKindOfClass:NSNumber.class] ? MAX(1,[item[@"humanCount"] integerValue]) : 1),
                                  @"agentCount":@([item[@"agentCount"] isKindOfClass:NSNumber.class] ? MAX(1,[item[@"agentCount"] integerValue]) : 1),
+                                 @"accountTask":@([item[@"accountTask"] isEqual:@YES]),
                                  @"peopleOnly":@([item[@"peopleOnly"] isEqual:@YES]), @"folder":[folder substringToIndex:MIN(folder.length,256)],
                                  @"title":[title substringToIndex:MIN(title.length,256)], @"updated":item[@"updated"]}];
         }

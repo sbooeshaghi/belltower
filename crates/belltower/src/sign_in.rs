@@ -1,6 +1,17 @@
 use super::*;
 use bt_auth::account::{Account, Session};
 
+// The browser authenticates the account and holds the message device keys.
+// No native credential or enrollment code travels in the link.
+pub fn messages() -> Result<()> {
+    let link = Account::open()?.messages_url();
+    println!("{link}");
+    if std::env::var_os("SSH_CONNECTION").is_none() && bt_tui::interactive() {
+        open_browser(&link);
+    }
+    Ok(())
+}
+
 fn open_browser(url: &Url) -> bool {
     #[cfg(target_os = "macos")]
     let mut opener = ProcessCommand::new("/usr/bin/open");
@@ -113,6 +124,7 @@ pub async fn enter(device: bool, prompt: bool) -> Result<Option<Session>> {
 pub async fn authorize(command: &CommandSet) -> Result<bool> {
     use CommandSet::*;
     match command {
+        Messages => return Ok(true),
         Login {
             action: Some(_), ..
         } => {

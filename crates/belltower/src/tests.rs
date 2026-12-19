@@ -28,6 +28,20 @@ use tempfile::NamedTempFile;
 use tokio::net::TcpListener;
 use url::Url;
 
+#[tokio::test]
+async fn messages_link_needs_no_host_or_native_sign_in() {
+    use clap::Parser;
+    let command = super::Cli::try_parse_from(["belltower", "messages"])
+        .unwrap()
+        .command
+        .unwrap();
+    assert!(matches!(command, super::CommandSet::Messages));
+    assert!(super::sign_in::authorize(&command).await.unwrap());
+    let url = bt_auth::account::Account::open().unwrap().messages_url();
+    assert_eq!(url.path(), "/connect/messages");
+    assert!(url.query().is_none() && url.fragment().is_none());
+}
+
 #[test]
 fn readme_native_quickstart_uses_a_supported_entrypoint() {
     use clap::Parser;

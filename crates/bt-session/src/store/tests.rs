@@ -6286,6 +6286,7 @@ fn exported_picker_retention_follows_the_selected_revision() {
                 Some(Some("model".into())),
                 None,
                 bt_core::SessionRouteSelection {
+                    expected_settings_revision: None,
                     provider_endpoint: tag,
                     picker_retention,
                 },

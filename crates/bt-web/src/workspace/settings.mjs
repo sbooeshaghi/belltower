@@ -39,10 +39,10 @@ function storageSettings(live) {
   return () => refresh();
 }
 
-export function bindSettings({mode, live, showWorkspace, hideWorkspace, loadApproval, modelCredentialsChanged}) {
+export function bindSettings({mode, live, showWorkspace, hideWorkspace, loadApproval, modelCredentialsChanged, keySource, refreshHosts}) {
   const canManage = mode.hosted ? mode.hosted.manage_storage : mode.desktop && mode.sandbox;
   const showStorage = live && canManage ? storageSettings(live) : null;
-  const {show:showKeys, accountChanged} = providerKeySettings(mode,modelCredentialsChanged);
+  const {show:showKeys, accountChanged} = providerKeySettings(mode,modelCredentialsChanged,keySource);
   const links = [...$('settings-page').querySelectorAll('.settings-nav a')];
   const locationPath = () => location.pathname+location.search;
   const filter = $('settings-filter');
@@ -90,7 +90,7 @@ export function bindSettings({mode, live, showWorkspace, hideWorkspace, loadAppr
     }
     $('settings-'+section).querySelector('h2').focus({preventScroll:true});
     if (section === 'general') void loadApproval();
-    if (section === 'workspaces') void showStorage?.();
+    if (section === 'workspaces') { void showStorage?.(); void refreshHosts?.(); }
   }
   $('personal-provider-keys').onclick = event => { event.preventDefault(); open('keys'); };
   for (const link of links) link.onclick = event => {
@@ -124,5 +124,5 @@ export function bindSettings({mode, live, showWorkspace, hideWorkspace, loadAppr
   window.addEventListener('hashchange',route);
   // A history entry that changes both the query and the fragment may only emit popstate.
   window.addEventListener('popstate',route);
-  return {route,open,accountChanged};
+  return {route,open,accountChanged,clear:() => showKeys(false)};
 }

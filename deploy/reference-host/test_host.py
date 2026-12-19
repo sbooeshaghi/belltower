@@ -249,6 +249,16 @@ class HostedTests(HostedCase):
                     "parts":[{"Text":{"text":"@agent count rows"}}]}}
             asked = await self.client.post(chat+"/message", headers=guest, json=body)
             self.assertEqual((await asked.json())["actor"], "Guest")
+            for actor in (owner, guest):
+                # The same owner can still read via the shared host view.
+                # A private account task must stop exposing this folder after an invitation.
+                for path in ("/directory?private=1", "/file?path=sample.csv&private=1", "/workflow?private=1"):
+                    rejected = await self.client.get(chat+path, headers=actor)
+                    self.assertIn(rejected.status, (403, 404))
+                upload = await self.client.post(chat+"/file?path=new.csv&private=1", headers=actor, data=b"no")
+                self.assertIn(upload.status, (403, 404))
+                rejected = await self.client.post(chat+"/message?private=1", headers=actor, json=body)
+                self.assertIn(rejected.status, (403, 404))
             for invalid in [dict(body, branch_id=hidden), dict(body, message={
                     "role":"User", "parts":[{"Text":{"text":"just saying hi to `@agent` in code"}}]})]:
                 rejected = await self.client.post(chat+"/message", headers=guest, json=invalid)
@@ -683,6 +693,13 @@ class HostedTests(HostedCase):
             self.assertEqual(set((await directory(second, mira))["direct_incoming"]), {"Lin"})
             self.assertEqual((await directory(first, owner))["direct_updated"], {})
             self.assertEqual(a, await open_dm(second, lin, "Mira"))
+            combined = await self.client.post(f"/w/{second}/direct", headers=mira,
+                                              json={"peer":"Lin","window":True})
+            self.assertEqual(combined.status, 200, await combined.text())
+            opened = await combined.json()
+            window = await self.client.get(f"/w/{second}{path}/chat/window", headers=mira)
+            self.assertEqual(opened.pop("window"), await window.json())
+            self.assertEqual(opened, b)
             retry = await self.client.post(f"/w/{second}{path}/chat", headers=lin, json=note)
             self.assertEqual(await retry.json(), await sent.json())
             for suffix in ("file", "directory", "usage"):
@@ -1338,6 +1355,67 @@ class HostedTests(HostedCase):
                 self.assertTrue(
                     await (await self.client.get(path, headers=headers(owner))).json()
                 )
+
+    async def test_private_task_stream_and_child_decisions_end_when_host_shares(self):
+        def login(name):
+            return {"Cookie": COOKIE + "=" + self.store.login(name, name), "Origin": ORIGIN,
+                    "X-Belltower-Workspace": "1"}
+        owner, guest = login(OWNER), login("Guest")
+        space = self.store.create(OWNER, "Study")
+        root, child, branch, other = (str(uuid.uuid4()) for _ in range(4))
+        self.store.register_chat(space, root, OWNER, [], account_task=True)
+        self.store.register_chat(space, other, OWNER, [])
+        token = self.store.invite(space, OWNER, root=root)
+        release = asyncio.Event()
+        decisions = []
+
+        async def stream(request):
+            self.assertEqual(request.headers["Last-Event-ID"], "24")
+            self.assertFalse(request.query)
+            res = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+            await res.prepare(request)
+            await res.write(b": connected\n\n")
+            await release.wait()
+            await res.write(b"data: shared answer\n\n")
+            return res
+
+        async def location(request):
+            return web.json_response({"root_session_id": root, "active_branch_id": branch})
+
+        async def approve(request):
+            self.assertFalse(request.query)
+            decisions.append(await request.json())
+            return web.Response(status=202)
+
+        scope = f"/w/{space}"
+        route = f"/sessions/{root}/events/stream"
+        self.provider_routes["GET", route] = stream
+        self.provider_routes["GET", f"/sessions/{child}/location"] = location
+        self.provider_routes["POST", f"/sessions/{child}/approve"] = approve
+        child_path = f"{scope}/sessions/{child}/approve?private=1&private_root="
+        stream_path = scope + route + "?private=1"
+        body = {"branch_id": branch, "request_seq": 24, "decision": {"Denied": {"decided_by": "guest"}}}
+        with patch.object(self.app["workers"], "get", return_value=(self.issuer, "fixture")):
+            ordinary = f"{scope}/sessions/{other}/location?private=1"
+            self.assertEqual((await self.client.get(ordinary, headers=owner)).status, 403)
+            for bound, data, status in [(other, body, 404), (root, dict(body, branch_id=root), 404), (root, body, 202)]:
+                response = await self.client.post(child_path+bound, headers=owner, json=data)
+                self.assertEqual(response.status, status)
+            self.assertEqual(decisions[0]["decision"]["Denied"]["decided_by"], OWNER)
+            response = await self.client.get(stream_path, headers={**owner, "Last-Event-ID": "24"})
+            self.assertEqual(response.status, 200)
+            self.assertEqual(await response.content.readline(), b": connected\n")
+            # No local wake-up. Another process can accept the invitation.
+            Store(self.store.path).join(token, "Guest")
+            release.set()
+            self.assertEqual(await asyncio.wait_for(response.read(), 2), b"\n")
+            self.assertFalse(self.store.account_tasks(space))
+            self.assertTrue(self.store.can_view(space, "Guest", root))
+            for actor in (owner, guest):
+                self.assertIn((await self.client.get(stream_path, headers=actor)).status, (403, 404))
+                response = await self.client.post(child_path+root, headers=actor, json=body)
+                self.assertIn(response.status, (403, 404))
+            self.assertEqual(len(decisions), 1)
 
     async def test_private_stream_ends_on_logout_or_login_expiry(self):
         self.store.login("a", "Ada")

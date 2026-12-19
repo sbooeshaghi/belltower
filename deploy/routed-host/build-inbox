@@ -1,0 +1,26 @@
+#!/bin/sh
+# Build on the router's target platform. The public service imports this module in-process.
+set -eu
+out=${1:?pass the OpenSci router build directory}
+mkdir -p "$out"
+out=$(cd "$out" && pwd)
+cd "$(dirname "$0")/../.."
+set -- cargo rustc --locked --release --features router -p bt-inbox --lib
+target="${CARGO_TARGET_DIR:-target}"
+case $(uname -s) in
+    Darwin)
+        # A Mac may have Intel Cargo under Rosetta and native Python, or vice versa.
+        arch=$("${PYTHON:-python3}" -c 'import platform; print(platform.machine())')
+        if [ "$arch" = arm64 ]; then arch=aarch64; fi
+        triple="$arch-apple-darwin"
+        suffix=dylib
+        target="$target/$triple"
+        "$@" --target "$triple" -- -C link-arg=-undefined -C link-arg=dynamic_lookup ;;
+    Linux) suffix=so; "$@" ;;
+    *) echo "Build the OpenSci router on Linux or macOS." >&2; exit 1 ;;
+esac
+temp=$(mktemp -d "$out/.bt-inbox.XXXXXX")
+cp "$target/release/libbt_inbox.$suffix" "$temp/bt_inbox.so"
+PYTHONPATH="$temp" "${PYTHON:-python3}" -B -c 'from bt_inbox import Inbox'
+mv "$temp/bt_inbox.so" "$out/bt_inbox.so"
+rmdir "$temp"

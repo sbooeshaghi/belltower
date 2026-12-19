@@ -47,6 +47,7 @@ pub enum ProviderLimit {
     Busy,
     CreditWait,
     Billing,
+    Authentication,
 }
 
 impl ProviderLimit {
@@ -55,17 +56,28 @@ impl ProviderLimit {
             Self::Busy => "provider_busy",
             Self::CreditWait => "provider_credit_wait",
             Self::Billing => "provider_billing",
+            Self::Authentication => "provider_authentication",
         }
     }
 
     pub fn from_code(code: &str) -> Option<Self> {
-        [Self::Busy, Self::CreditWait, Self::Billing]
-            .into_iter()
-            .find(|limit| limit.code() == code)
+        [
+            Self::Busy,
+            Self::CreditWait,
+            Self::Billing,
+            Self::Authentication,
+        ]
+        .into_iter()
+        .find(|limit| limit.code() == code)
     }
 
     pub fn error(self, message: impl Into<String>) -> BelltowerError {
         BelltowerError::ProviderLimit(self, message.into())
+    }
+
+    /// Other models on this connection use the same credentials and credit.
+    pub const fn connection_wide(self) -> bool {
+        !matches!(self, Self::Busy)
     }
 }
 
@@ -95,6 +107,8 @@ pub enum BelltowerError {
     Tool(String),
     #[error("protocol error: {0}")]
     Protocol(String),
+    #[error("Chat settings changed. Review the model and provider before trying again.")]
+    SettingsChanged,
     #[error("storage error: {0}")]
     Storage(String),
     #[error("not found: {0}")]
@@ -136,7 +150,7 @@ impl BelltowerError {
             | Self::ProviderCatalogUnreachable
             | Self::Provider(_) => ErrorClass::Provider,
             Self::Tool(_) => ErrorClass::Tool,
-            Self::Protocol(_) | Self::Json(_) => ErrorClass::Protocol,
+            Self::Protocol(_) | Self::SettingsChanged | Self::Json(_) => ErrorClass::Protocol,
             Self::Storage(_) => ErrorClass::Storage,
             Self::NotFound(_) => ErrorClass::NotFound,
             Self::Runtime(_)
@@ -163,6 +177,7 @@ impl BelltowerError {
             Self::ProviderTimeout(_) => "provider_timeout",
             Self::Tool(_) => "tool_error",
             Self::Protocol(_) => "protocol_error",
+            Self::SettingsChanged => "settings_changed",
             Self::Storage(_) => "storage_error",
             Self::NotFound(_) => "not_found",
             Self::Runtime(_) => "runtime_error",
@@ -188,7 +203,11 @@ impl BelltowerError {
             | Self::Runtime(_) => true,
             Self::ProviderCatalogHttp(status) => *status >= 500 || *status == 429,
             Self::ProviderCatalogUnreachable => true,
-            Self::NotFound(_) | Self::ProviderLimit(ProviderLimit::Billing, _) => false,
+            Self::NotFound(_)
+            | Self::SettingsChanged
+            | Self::ProviderLimit(ProviderLimit::Billing | ProviderLimit::Authentication, _) => {
+                false
+            }
             Self::Io(_) | Self::InvalidState(_) | Self::JournalInUse(_) => true,
             Self::Config(_)
             | Self::Auth(_)

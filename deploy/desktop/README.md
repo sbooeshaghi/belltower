@@ -55,7 +55,13 @@ The application checks its OpenSci session before loading local history. Sign-ou
 
 While you work locally, the app can prepare up to two pages on online hosts you own after verifying your identity. It prioritizes the last folder you visited on each host. Opening a chat or direct message rechecks the account and permissions before showing the page. Each host supplies its own membership list. The app identifies a workspace by the host fingerprint and workspace ID and remembers its last chat locally. The routed page has an isolated navigation control. Only the bundled home can start or stop a host.
 
-Choose **New chat → Message someone** or search for a name, including **Saved messages** for yourself. Each person has one conversation per host across all shared folders. Recent chats shows conversations after the first message. In a DM, **Start shared chat** opens a separate draft with that person. Choose a folder for the work. Private messages and unsent text stay in the DM.
+Choose **New chat → Message someone** to [chat through OpenSci](../../docs/collaboration.md#message-someone) without a running host. Account conversations appear in the same chat list as hosted work. **Add agent** connects a host you own. Use **@agent** to address it and return its answer to everyone in the chat. Existing host DMs keep their separate histories and membership rules.
+
+The app verifies the OpenSci account before opening the conversation. A dedicated WebKit store keeps the messaging device and encrypted outbox across launches. A browser profile needs its own approval. Use **Account → Messaging devices → Transfer history** from an approved device to read earlier messages on another device.
+
+Use Settings from any conversation. **API keys** opens on the current agent’s host when available. Choose **OpenSci account** to replace or remove a saved key without connecting to a host. **Hosts** shows the machines you can reach.
+
+The right-hand browser is available in account chats, including conversations with no folder. Once you send an agent a request, the device that started the task can open its files, terminal and agent graph where supported. Click the token count for usage and limits. Other people in the conversation receive the answer. To share files with them, use a hosted chat with an isolated folder.
 
 ### Sather artwork
 

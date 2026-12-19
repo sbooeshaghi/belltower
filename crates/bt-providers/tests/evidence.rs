@@ -148,6 +148,27 @@ async fn request_is_observable_before_send_and_response_bytes_are_exact() {
 }
 
 #[tokio::test]
+async fn an_expired_key_is_reported_once_without_echoing_the_response() {
+    let body = br#"{"error":{"code":401,"message":"API key expired.","metadata":{"provider_name":"PRIVATE"}}}"#;
+    let (provider, requests, server) = fixture_for("openrouter", body.to_vec(), 401).await;
+    let mut stream = provider.stream_completion(request()).await.unwrap();
+    let mut chunks = Vec::new();
+    let error = loop {
+        match stream.next().await.unwrap() {
+            Ok(chunk) => chunks.push(chunk),
+            Err(error) => break error,
+        }
+    };
+    server.abort();
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    assert_eq!(response_bytes(&chunks), body);
+    assert_eq!(error.code(), "provider_authentication");
+    assert!(!error.retryable());
+    assert!(error.to_string().contains("expired"));
+    assert!(!error.to_string().contains("PRIVATE"));
+}
+
+#[tokio::test]
 async fn malformed_truncated_and_http_failure_bytes_survive_before_error() {
     for (body, status) in [
         (b"data: {bad json}\n\n".to_vec(), 200),

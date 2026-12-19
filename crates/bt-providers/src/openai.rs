@@ -456,6 +456,9 @@ fn completion_chunks_from_sse_event(
             .or_else(|| code.as_str()?.parse::<u16>().ok())
             .and_then(|n| reqwest::StatusCode::from_u16(n).ok())
             .filter(|s| s.is_client_error() || s.is_server_error());
+        if status == Some(reqwest::StatusCode::UNAUTHORIZED) {
+            return Err(crate::recovery::authentication_error(error));
+        }
         let reason = status.map_or_else(|| "an error".to_owned(), |s| s.to_string());
         return Err(BelltowerError::Provider(format!(
             "Provider reported {reason} during streaming. See the recorded provider evidence."

@@ -951,9 +951,17 @@ pub(crate) fn apply_auto_approval_mode(
     Ok(())
 }
 
+#[derive(Deserialize)]
+struct SessionWriteOptions {
+    expected_settings_revision: Option<u64>,
+    #[serde(default)]
+    auto_title: bool,
+}
+
 async fn update_session(
     State(state): State<AppState>,
     Path(session_id): Path<SessionId>,
+    Query(options): Query<SessionWriteOptions>,
     ApiJson(request): ApiJson<UpdateSessionRequest>,
 ) -> Result<Response, ApiError> {
     let _ = require_session(&state, session_id)?;
@@ -1022,6 +1030,7 @@ async fn update_session(
         },
         request.tool_mode,
         bt_core::SessionRouteSelection {
+            expected_settings_revision: options.expected_settings_revision,
             provider_endpoint: request.provider_endpoint,
             picker_retention: request.picker_retention,
         },
@@ -1221,7 +1230,7 @@ async fn post_chat(
 async fn send_message(
     State(state): State<AppState>,
     Path(session_id): Path<SessionId>,
-    Query(options): Query<chat_title::MessageOptions>,
+    Query(options): Query<SessionWriteOptions>,
     identity::PostJson(request, participants): identity::PostJson<SendMessageRequest>,
 ) -> Result<Response, ApiError> {
     if request.message.role != bt_core::Role::User {
@@ -1232,12 +1241,13 @@ async fn send_message(
     }
     let session = require_session(&state, session_id)?;
     let branch = require_branch(&state, session_id, request.branch_id, "branch")?;
-    let opening = options.opening(&request.message);
+    let opening = chat_title::opening(options.auto_title, &request.message);
     let outcome = match state.runtime.admit_user_message_with_participants(
         &session,
         &branch,
         request.message,
         participants,
+        options.expected_settings_revision,
     )? {
         UserMessageAdmission::Started(started) => {
             let revision = started.settings_revision_id();
@@ -2399,6 +2409,9 @@ fn error_response(status: StatusCode, envelope: ErrorEnvelope) -> Response {
 }
 
 fn status_for_error(error: &bt_core::BelltowerError) -> StatusCode {
+    if matches!(error, bt_core::BelltowerError::SettingsChanged) {
+        return StatusCode::CONFLICT;
+    }
     if matches!(error, bt_core::BelltowerError::AccountUnavailable) {
         return StatusCode::SERVICE_UNAVAILABLE;
     }

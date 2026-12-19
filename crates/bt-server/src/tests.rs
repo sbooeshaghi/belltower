@@ -2844,21 +2844,24 @@ async fn session_settings_can_be_updated() {
         .await
         .expect("create session body");
 
-    let updated: CreateSessionResponse = server
-        .request(
-            &client,
-            Method::POST,
-            &format!("sessions/{}", created.session.session_id),
-        )
-        .json(&UpdateSessionRequest {
-            picker_retention: None,
-            provider_endpoint: None,
-            branch_id: created.branch.branch_id,
-            connection_id: Some(ConnectionId::new("openai")),
-            model_id: Some("o4-mini".to_owned()),
-            tool_mode: None,
-            reset_model_to_default: false,
-        })
+    let path = format!(
+        "sessions/{}?expected_settings_revision={}",
+        created.session.session_id, created.session.settings_revision_id
+    );
+    let save = || {
+        server
+            .request(&client, Method::POST, &path)
+            .json(&UpdateSessionRequest {
+                picker_retention: None,
+                provider_endpoint: None,
+                branch_id: created.branch.branch_id,
+                connection_id: Some(ConnectionId::new("openai")),
+                model_id: Some("o4-mini".to_owned()),
+                tool_mode: None,
+                reset_model_to_default: false,
+            })
+    };
+    let updated: CreateSessionResponse = save()
         .send()
         .await
         .expect("update session")
@@ -2868,6 +2871,23 @@ async fn session_settings_can_be_updated() {
 
     assert_eq!(updated.session.connection_id, ConnectionId::new("openai"));
     assert_eq!(updated.session.model_id.as_deref(), Some("o4-mini"));
+
+    // A lost save response is not permission to write another revision.
+    let stale = save().send().await.unwrap();
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        stale.json::<Value>().await.unwrap()["code"],
+        "settings_changed"
+    );
+    let current = server
+        .runtime
+        .load_session(created.session.session_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        current.settings_revision_id,
+        created.session.settings_revision_id + 1
+    );
 }
 
 #[tokio::test]
@@ -11745,10 +11765,31 @@ async fn message_retries_check_scope_content_images_and_queue_clears() {
         branch_id,
         message: Message::text(Role::User, "more work"),
     };
+    let client = Client::new();
+    let stale = || {
+        server
+            .request(
+                &client,
+                Method::POST,
+                &format!(
+                    "sessions/{id}/message?expected_settings_revision={}",
+                    created.session.settings_revision_id + 1
+                ),
+            )
+            .json(&next)
+    };
+    let rejected = stale().send().await.unwrap();
+    assert_eq!(rejected.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        rejected.json::<serde_json::Value>().await.unwrap()["code"],
+        "settings_changed"
+    );
     assert_eq!(
         api.send_message(id, &next).await.unwrap().outcome,
         SendMessageOutcome::Queued { position: 2 }
     );
+    // The revision guard applies only to new work, never to recovery.
+    assert_eq!(stale().send().await.unwrap().status(), StatusCode::ACCEPTED);
     assert_eq!(api.send_message(id, &queued).await.unwrap(), receipt);
     queued.message.images_mut().next().unwrap().data = Some("invalid".into());
     assert_eq!(

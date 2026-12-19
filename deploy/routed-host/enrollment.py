@@ -96,7 +96,7 @@ def verify_signature(cert, signature, message):
         )
 
 
-def enroll_routes(origin, registry, relay, account, same_origin, approvals):
+def enroll_routes(origin, registry, relay, account, same_origin, approvals, *, messaging=False):
     here = Path(__file__).resolve().parent
 
     def enabled():
@@ -118,6 +118,7 @@ def enroll_routes(origin, registry, relay, account, same_origin, approvals):
         known = request.query.get("known", "").split(",")[:64]
         online = {pin: pin in relay.hosts for pin in known if re.fullmatch(PIN, pin)}
         return web.json_response({"subject": user["sub"], "name": user["name"],
+                                  **({"messaging": True} if messaging else {}),
                                   "connection": user["connection"],
                                   **({"online": online} if online else {}),
                                   "hosts": registry.owned(user["sub"], relay.hosts)},

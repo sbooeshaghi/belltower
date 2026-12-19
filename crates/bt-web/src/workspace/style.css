@@ -267,6 +267,7 @@ h1 {
 }
 .turn-label { display: flex; align-items: center; gap: 10px; }
 .turn-label::after { content: ""; height: 1px; background: var(--line); flex: 1; }
+.recovery-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 6px; }
 .message {
   max-width: 100%;
   margin: 20px 0 28px;
@@ -1099,7 +1100,11 @@ dialog pre {
 #chat-menu .scope-options[hidden] { display: none; }
 #chat-menu-status:empty { display: none; }
 #direct-view .bubble { white-space: pre-wrap; }
-#draft-direct { margin-top: 12px; color: var(--muted); }
+#draft-direct {
+  margin-top: 18px; padding: 8px 14px; border-radius: 10px;
+  font-size: 14px; color: #285640; border-color: #b6c8bd; box-shadow: 0 1px 2px #0000000a;
+}
+#draft-direct:hover { background: #edf4ef; border-color: #789a88; }
 #direct-history { margin-left: auto; max-width: min(180px, 60%); font: inherit; color: inherit; background: transparent; border: 0; border-radius: 6px; padding: 4px; }
 #direct-history:hover { background: var(--tint); }
 #direct-share { font-size: 13px; white-space: nowrap; }

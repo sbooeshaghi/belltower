@@ -68,6 +68,8 @@ struct Cli {
 #[derive(Subcommand, Debug)]
 enum CommandSet {
     Chat(ChatArgs),
+    /// Open encrypted OpenSci messages in the browser, or print the link over SSH.
+    Messages,
     /// Manage remote access or invite a collaborator.
     Host {
         #[arg(default_value = "start", value_parser = ["start", "status", "stop", "invite", "manage"])]
@@ -439,6 +441,7 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     match command {
+        CommandSet::Messages => sign_in::messages(),
         CommandSet::Login { .. } | CommandSet::Logout => Ok(()),
         CommandSet::Host { action, state } => onboarding::host(&action, state),
         CommandSet::Service { action, state } => launcher::run_service(&action, state),

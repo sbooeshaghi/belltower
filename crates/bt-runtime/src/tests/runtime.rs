@@ -3603,7 +3603,13 @@ async fn queued_follow_up_keeps_enqueued_settings_revision_and_image_after_resta
     let message_id = follow_up.message_id;
     assert_eq!(
         runtime
-            .admit_user_message(&session, &branch, follow_up)
+            .admit_user_message_with_participants(
+                &session,
+                &branch,
+                follow_up,
+                None,
+                Some(session.settings_revision_id),
+            )
             .unwrap(),
         UserMessageAdmission::Queued { position: 1 }
     );
@@ -3639,6 +3645,18 @@ async fn queued_follow_up_keeps_enqueued_settings_revision_and_image_after_resta
     );
     assert_eq!(updated.connection_id, ConnectionId::new("local"));
     assert_eq!(updated.model_id.as_deref(), Some("local-model"));
+    // The caller's snapshot still matches its expectation, but the store
+    // changed before commit. Admission must not retry with the new provider.
+    assert!(matches!(
+        runtime.admit_user_message_with_participants(
+            &session,
+            &branch,
+            Message::text(Role::User, "Do not reroute"),
+            None,
+            Some(session.settings_revision_id),
+        ),
+        Err(bt_core::BelltowerError::SettingsChanged)
+    ));
     let queued = runtime
         .events_of_kind(
             session.session_id,
@@ -9696,7 +9714,7 @@ async fn provider_sees_one_child_final_across_wake_active_delivery_and_reopen() 
 
 #[test]
 fn provider_limits_recover_wait_and_settle_once_without_a_same_scope_wake() {
-    use bt_core::ProviderLimit::{Billing, Busy, CreditWait};
+    use bt_core::ProviderLimit::{Authentication, Billing, Busy, CreditWait};
     for (limit, different_model, restart) in [
         (Busy, false, false),
         (Busy, false, true),
@@ -9705,8 +9723,10 @@ fn provider_limits_recover_wait_and_settle_once_without_a_same_scope_wake() {
         (CreditWait, false, false),
         (Billing, true, false),
         (Billing, true, true),
+        (Authentication, true, false),
+        (Authentication, true, true),
     ] {
-        let wait = if limit == Billing { CreditWait } else { limit };
+        let wait = if limit == Busy { Busy } else { CreditWait };
         let config = BelltowerConfig::from_embedded().unwrap();
         let file = NamedTempFile::new().unwrap();
         let runtime = BelltowerRuntime::open(config.clone(), file.path()).unwrap();
@@ -9803,10 +9823,10 @@ fn provider_limits_recover_wait_and_settle_once_without_a_same_scope_wake() {
         )
         .unwrap_err();
         assert_eq!(error.code(), wait.code());
-        let error = if limit == Billing {
-            Billing.error("Check provider credits.")
-        } else {
-            error
+        let error = match limit {
+            Authentication => Authentication.error("Check the provider credentials."),
+            Billing => Billing.error("Check provider credits."),
+            _ => error,
         };
         let wakes = different_model && limit == Busy;
         if restart {

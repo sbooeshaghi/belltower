@@ -38,8 +38,11 @@ pub enum PickerRetentionStatus {
     DependsOnRoute {},
 }
 
-/// The endpoint chosen in one settings update and any disclosure shown during the choice.
+/// The selected provider route and the optional precondition for saving it.
+/// Only the choice and its disclosure are recorded in the journal.
+#[derive(Default)]
 pub struct SessionRouteSelection {
+    pub expected_settings_revision: Option<u64>,
     pub provider_endpoint: Option<String>,
     pub picker_retention: Option<PickerRetention>,
 }
@@ -48,7 +51,7 @@ impl From<Option<String>> for SessionRouteSelection {
     fn from(provider_endpoint: Option<String>) -> Self {
         Self {
             provider_endpoint,
-            picker_retention: None,
+            ..Self::default()
         }
     }
 }

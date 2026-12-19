@@ -40,8 +40,13 @@ class Provider(BaseHTTPRequestHandler):
                     "choices": [{"index": 0, "delta": {"role": "assistant", "content": "Fixture reply"},
                                  "finish_reason": "stop"}]}
         if getattr(self.server, "shell", None):
-            call = {"index": 0, "id": "fixture-shell", "type": "function",
-                    "function": {"name": "shell", "arguments": json.dumps({"command": self.server.shell})}}
+            tool = ("fixture-shell", "shell", {"command": self.server.shell})
+        else:
+            tool = self.server.tool(request) if hasattr(self.server, "tool") else None
+        if tool:
+            call_id, name, arguments = tool
+            call = {"index": 0, "id": call_id, "type": "function",
+                    "function": {"name": name, "arguments": json.dumps(arguments)}}
             response["choices"] = [{"index": 0, "delta": {"role": "assistant", "tool_calls": [call]},
                                     "finish_reason": "tool_calls"}]
         self.reply("text/event-stream", ("data: " + json.dumps(response) + "\n\ndata: [DONE]\n\n").encode())

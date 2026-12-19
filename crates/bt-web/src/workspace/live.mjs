@@ -3,11 +3,12 @@ import {isContextMaintenance} from './thread.mjs';
 // A routed host supplies an authenticated Fetch-compatible transport before startup.
 export let workspaceFetch = (...args) => fetch(...args);
 export let workspacePath = '/workspace';
-export let routerSubject;
-export function configureWorkspaceTransport(request, path, subject) {
+export let routerSubject, routerMessages;
+export function configureWorkspaceTransport(request, path, subject, messages) {
   workspaceFetch = request;
   workspacePath = path;
   routerSubject = subject;
+  routerMessages = messages;
 }
 
 export async function ownedHosts(directory = []) {
@@ -30,9 +31,9 @@ export function workspaceStorageScope(space, path = workspacePath) {
   return path === '/workspace' ? space : path + ':' + space;
 }
 
-export function liveClient(token, expired, prefix = '', participant) {
+export function liveClient(token, expired, prefix = '', participant, fetcher = workspaceFetch) {
   async function request(path, {body, headers, signal} = {}) {
-    const response = await workspaceFetch(prefix + path, {
+    const response = await fetcher(prefix + path, {
       method: body === undefined ? 'GET' : 'POST',
       headers: {
         ...(token ? {Authorization:`Bearer ${token}`} : {'X-Belltower-Workspace':'1'}),
@@ -201,7 +202,7 @@ export function providerWait(until, now = Date.now(), reason) {
 export function recoveryEvent(events, branch) {
   const last = events.findLast(e => e.branch_id === branch && (e.payload.TurnStarted || e.payload.TurnFinished
     || e.payload.SessionError || deferredFailure(e)));
-  return last && (['provider_busy', 'provider_credit_wait', 'provider_billing'].includes(last.payload.TurnFinished?.finish_reason) || deferredFailure(last)) ? last.event_id : null;
+  return last && (['provider_busy', 'provider_credit_wait', 'provider_billing', 'provider_authentication'].includes(last.payload.TurnFinished?.finish_reason) || deferredFailure(last)) ? last.event_id : null;
 }
 
 function deferredFailure(event) {

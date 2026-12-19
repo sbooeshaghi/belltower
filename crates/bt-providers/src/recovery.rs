@@ -54,7 +54,9 @@ impl Route {
         match limit {
             ProviderLimit::Busy => &self.rate,
             ProviderLimit::CreditWait => &self.credits,
-            ProviderLimit::Billing => unreachable!("billing stops never schedule retries"),
+            ProviderLimit::Billing | ProviderLimit::Authentication => {
+                unreachable!("permanent refusals never schedule retries")
+            }
         }
     }
 
@@ -131,6 +133,23 @@ fn retry_after(value: &str) -> Option<Duration> {
     }
 }
 
+// Use the same safe diagnosis before and during a stream. Never quote the
+// response, which may contain a credential or other private account data.
+pub(super) fn authentication_error(error: &Value) -> BelltowerError {
+    let expired = error["code"] == "api_key_expired"
+        || error["message"].as_str().is_some_and(|message| {
+            message
+                .trim()
+                .trim_end_matches('.')
+                .eq_ignore_ascii_case("API key expired")
+        });
+    ProviderLimit::Authentication.error(if expired {
+        "The model provider’s API key expired (401). The host owner needs to replace it before the agent can reply."
+    } else {
+        "The model provider rejected authentication (401). The host owner needs to check the provider credentials."
+    })
+}
+
 // Only a pre-stream refusal can authorize another send. Never turn an
 // arbitrary provider message into user-facing instructions.
 pub(super) fn classify(
@@ -142,6 +161,9 @@ pub(super) fn classify(
     retry_allowed: bool,
 ) -> Result<Option<(ProviderLimit, Duration)>> {
     let error = &details["error"];
+    if status == StatusCode::UNAUTHORIZED {
+        return Err(authentication_error(error));
+    }
     let meta = &error["metadata"];
     let source = meta["limit_source"].as_str().unwrap_or("");
     let message = error["message"].as_str().unwrap_or("");

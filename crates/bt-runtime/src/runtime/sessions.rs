@@ -1123,9 +1123,7 @@ impl BelltowerRuntime {
         execution.reasoning_effort = effort;
         execution.validate_model(&connection, &model)?;
         if revision != session.settings_revision_id {
-            return Err(bt_core::BelltowerError::InvalidState(
-                "Chat settings changed. Choose the reasoning level again.".into(),
-            ));
+            return Err(bt_core::BelltowerError::SettingsChanged);
         }
         let mut store = self
             .store

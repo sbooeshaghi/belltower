@@ -1587,8 +1587,11 @@ impl SqliteSessionStore {
             None,
             None,
             None,
-            None.into(),
-            Some((revision, effort)),
+            bt_core::SessionRouteSelection {
+                expected_settings_revision: Some(revision),
+                ..Default::default()
+            },
+            Some(effort),
         )
     }
 
@@ -1601,9 +1604,10 @@ impl SqliteSessionStore {
         model_id: Option<Option<String>>,
         tool_mode: Option<SessionToolMode>,
         route: bt_core::SessionRouteSelection,
-        reasoning: Option<(u64, Option<bt_core::ThinkingEffort>)>,
+        reasoning: Option<Option<bt_core::ThinkingEffort>>,
     ) -> Result<CommittedSessionSettingsUpdate> {
         let bt_core::SessionRouteSelection {
+            expected_settings_revision,
             provider_endpoint,
             picker_retention,
         } = route;
@@ -1629,6 +1633,9 @@ impl SqliteSessionStore {
             .optional()
             .map_err(storage_error)?
             .ok_or_else(|| BelltowerError::InvalidState("session not found".to_owned()))?;
+        if expected_settings_revision.is_some_and(|revision| revision != current.3) {
+            return Err(BelltowerError::SettingsChanged);
+        }
         let settings_revision_id = current.3.checked_add(1).ok_or_else(|| {
             BelltowerError::InvalidState("session settings revision exhausted".to_owned())
         })?;
@@ -1642,11 +1649,6 @@ impl SqliteSessionStore {
         } else {
             current.4.clone()
         };
-        if reasoning.is_some_and(|(revision, _)| revision != current.3) {
-            return Err(BelltowerError::InvalidState(
-                "Chat settings changed. Choose the reasoning level again.".into(),
-            ));
-        }
         let route_changed = connection_id.as_ref().is_some_and(|id| *id != current.0)
             || model_id.as_ref().is_some_and(|id| *id != current.1)
             || provider_endpoint != current.4;
@@ -1665,7 +1667,7 @@ impl SqliteSessionStore {
                 tool_mode: session_tool_mode_to_str(tool_mode).to_owned(),
             },
         );
-        if let Some((_, effort)) = reasoning {
+        if let Some(effort) = reasoning {
             event.attributes.insert(
                 bt_core::REASONING_EFFORT_ATTRIBUTE.into(),
                 serde_json::to_value(effort)?,
@@ -2087,8 +2089,8 @@ impl SqliteSessionStore {
             return Ok(ContinuationClaim::Stale);
         }
         let message: RelatedSessionMessage = serde_json::from_str(&message_json)?;
-        // A late sibling report must not restart paid work after a billing
-        // stop, including after restart. Keep it pending for an explicit turn.
+        // Late reports stay pending while the connection needs attention,
+        // including across a restart. An explicit turn can resume the work.
         let stopped = tx.query_row(
             "SELECT t.finish_reason, old.connection_id = current.connection_id
              FROM turn_projection t
@@ -2102,10 +2104,8 @@ impl SqliteSessionStore {
             |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, bool>(1)?)),
         ).optional().map_err(storage_error)?;
         if let Some((Some(code), true)) = stopped
-            && matches!(
-                bt_core::ProviderLimit::from_code(&code),
-                Some(bt_core::ProviderLimit::Billing | bt_core::ProviderLimit::CreditWait)
-            )
+            && bt_core::ProviderLimit::from_code(&code)
+                .is_some_and(bt_core::ProviderLimit::connection_wide)
         {
             return Ok(ContinuationClaim::Busy);
         }

@@ -266,7 +266,7 @@ function modelList({options, current, hasProviders, live, connection, active, ch
   return {resume:filter, pause() { observer.disconnect(); queue.clear(); }};
 }
 
-export function bindModelPicker({live, hosted, sessions, currentView, mainSession, select, drawModel, manageKeys, refreshProviders}) {
+export function bindModelPicker({live:client, hosted, sessions, currentView, mainSession, select, drawModel, manageKeys, refreshProviders}) {
   $('close-model').onclick = () => $('model-dialog').close();
   let compare = $('compare-models');
   if (!compare) {
@@ -276,12 +276,13 @@ export function bindModelPicker({live, hosted, sessions, currentView, mainSessio
   }
   let modelRequest = 0;
   const browse = $('browse-models');
-  browse.hidden = !live?.connections?.length;
+  browse.hidden = !client?.connections?.length;
   browse.onclick = () => open(true);
   $('change-model').onclick = () => open(false);
   async function open(readOnly, draft = null, providerId = null) {
     const request = ++modelRequest;
-    const view = currentView();
+    const live = draft?.client || client;
+    const view = currentView?.();
     if (!draft && !view && !readOnly) return;
     const dialog = $('model-dialog');
     const search = $('model-search');
@@ -309,7 +310,7 @@ export function bindModelPicker({live, hosted, sessions, currentView, mainSessio
     function showProviders() {
       providers.removeAttribute('title');
       const ids = (live?.connections || []).map(c => c.id);
-      $('model-connection-row').hidden = !manageKeys || ids.length < 2;
+      $('model-connection-row').hidden = (!manageKeys && !draft?.client) || ids.length < 2;
       if (ids.length !== providers.length || ids.some((id,i) => providers.options[i].value !== id)) {
         providers.replaceChildren(...ids.map(id => new Option(providerName(id),id)));
       }
@@ -423,7 +424,7 @@ export function bindModelPicker({live, hosted, sessions, currentView, mainSessio
     list.replaceChildren();
     showModelList();
     error.textContent = 'Loading models…';
-    const anchor = !readOnly && (draft ? $('draft-model') : $('change-model'));
+    const anchor = !readOnly && (draft ? draft.anchor || $('draft-model') : $('change-model'));
     if (!dialog.open) showPicker(dialog,anchor,() => dialog.classList.contains('model-quick'),'end');
     search.focus();
     try {
@@ -497,5 +498,5 @@ export function bindModelPicker({live, hosted, sessions, currentView, mainSessio
       } else compareModels();
     } catch (e) { if (active()) error.textContent = e.message; }
   }
-  return draft => open(false,draft);
+  return draft => open(Boolean(draft?.readOnly),draft);
 }

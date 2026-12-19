@@ -1,0 +1,23 @@
+[package]
+name = "bt-inbox"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[features]
+router = ["dep:pyo3"]
+
+[dependencies]
+base64.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+pyo3 = { version = "0.27", optional = true, features = ["abi3-py310", "extension-module"] }
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -150,6 +150,10 @@ pub struct SignIn {
 }
 
 impl Account {
+    pub fn messages_url(&self) -> Url {
+        self.origin.join("connect/messages").expect("fixed route")
+    }
+
     pub fn open() -> Result<Self> {
         let origin = Url::parse(
             &std::env::var("BELLTOWER_ACCOUNT_ORIGIN").unwrap_or_else(|_| PRODUCTION.into()),

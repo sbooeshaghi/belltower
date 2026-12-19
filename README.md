@@ -8,6 +8,8 @@ Belltower is an open-source Rust harness built around a **session trace**. It re
 
 **[Session trace specification](docs/session-trace.md)** · [Follow a multiplayer assay](docs/session-trace.md#a-multiplayer-assay) · [Download its trace](examples/recording/multiplayer-plate-reader.bttrace)
 
+**[Message a collaborator](docs/collaboration.md#message-someone)** through OpenSci even when both hosts are offline. To bring an agent into the chat, choose **Add agent**, select your host, check the folder and model in the composer, then use the **@agent** button. Everyone in the chat sees the request and the answer.
+
 ## Install Belltower
 
 Already running Belltower? [Check the upgrade steps](docs/install.md#upgrading-an-existing-installation) before replacing a host with saved chats.

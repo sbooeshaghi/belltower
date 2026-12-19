@@ -4,9 +4,12 @@ A host owner connects a machine to an OpenSci router. Guests open an invitation 
 
 | Owner | Responsibility |
 | --- | --- |
+| [OpenSci account chats](account-messages.md) | Serve the shared chat shell at `/connect/messages`. At `/connect/inbox`, verify the account, device and room permissions, order encrypted text and replay by cursor without a host. |
 | Router | Serve the browser client, authenticate people with ORCID, pair browser and host WebSockets, and store encrypted personal keys when the account owner chooses to save them. Keep expiring grants and online connections in memory. |
-| Host | Hold its private TLS key, verify the router's identity handoff, redeem invitations, enforce chat access, and run the existing team gateway and isolated workers. The journal and files stay here. |
+| Host | Hold its private TLS key, verify the router's identity handoff, redeem invitations, enforce chat access, and run the existing team gateway and isolated workers. The task journal and files stay here. |
 | Browser | Pin the host certificate from the invitation, run standard TLS over the paired connection, and speak the existing HTTP and streaming API to the host. |
+
+For an account chat, the requesting device connects to an owned host only for agent features. It sends the addressed prompt and selected quotes over pinned TLS, then encrypts the committed answer for the chat. The host gateway rechecks the private task audience on message, approval and clarification writes. Account membership grants no workspace access.
 
 The invitation URL identifies the host by its certificate fingerprint. Its fragment carries the one-time invite token. The client removes the token before sign-in redirects. A fresh host session is established inside TLS by redeeming a one-time code bound to the verified ORCID identity, intended host and a browser-generated S256 verifier. Signing out, changing accounts or letting the sign-in expire cancels outstanding codes from that sign-in. The relay authenticates each `GET /connect/hosts/{pin}` before reporting host availability. It returns a public connection ID for that sign-in with the host certificate (200), an offline host (503) or an unenrolled host (404). This lets a returning tab check for an account change even when the host or account directory is unavailable. A missing or expired login returns 401. The relay matches the ID against the current sign-in on every new WebSocket. A tab from a previous sign-in must reopen the workspace before continuing. The browser keeps the resulting host cookie inside the encrypted transport's HTTP client. Workspace credentials and commands have no route on the public relay.
 

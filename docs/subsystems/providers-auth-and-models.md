@@ -146,6 +146,7 @@ The native streaming adapters share a controller-owned table keyed by connection
 
 | What the provider reports | What Belltower does |
 | --- | --- |
+| HTTP 401 or a 401 inside a Chat Completions stream | Record `provider_authentication` and stop. Name an expired key only when the provider confirms it. The host owner can open **Manage API keys** from the chat. The response stays in the trace. Human messages already recorded in the chat remain visible. |
 | Rate limit or overload | Wait on this model route, then retry. This includes `model_at_capacity` and OpenRouter HTTP 429 with matching code and `limit_source = upstream_provider_shared_pool`, even without a wait header. A generic HTTP 503 needs a matching structured error code and a valid [Retry-After](https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.3). Routing or policy refusals and a provider veto (`x-should-retry: false`) prevent resending. |
 | Stream accepted, then failed | Stop without resending. For a Chat Completions stream with a structured error, show the numeric failure status when available. Keep the provider's original message in the recorded evidence. |
 | Credits reserved by other requests | Wait across models on this connection. Only [OpenRouter](https://openrouter.ai/docs/api_reference/limits) HTTP 402 with `in_flight_budget_exhausted`, `openrouter_in_flight_budget` and a positive `Retry-After` authorizes a retry. |

@@ -1,0 +1,22 @@
+#!/bin/sh
+# Run this script to regenerate the checked-in browser dependency. No build
+# tools or remote imports are required on the router or in the user's browser.
+set -eu
+cd "$(dirname "$0")/../.."
+out="$(pwd)/deploy/routed-host/inbox-jose.mjs"
+mkdir -p target/inbox-build
+cd target/inbox-build
+npm install --ignore-scripts --no-audit --no-fund --save-exact jose@6.3.1 esbuild@0.28.2
+node -e '
+  const {packages} = require("./package-lock.json");
+  require("node:assert/strict").equal(packages["node_modules/jose"].integrity,
+    "sha512-mk93iX+xGxYGLrE4ClUZQ7ejfBIr6BO8ZZJ0/sFHlMAA1lJJRkVTN1eOOf+OWHvX6d0yEAixxyPOE7P6oZhOEg==");
+'
+echo 'export {GeneralEncrypt, generalDecrypt, base64url, calculateJwkThumbprint} from "jose";' |
+  node_modules/.bin/esbuild --bundle --format=esm --minify --outfile=bundle.mjs
+{
+  echo '/* Generated from https://github.com/panva/jose v6.3.1 by deploy/routed-host/build-inbox-jose'
+  cat node_modules/jose/LICENSE.md
+  echo '*/'
+  cat bundle.mjs
+} > "$out"

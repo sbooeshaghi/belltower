@@ -12,6 +12,10 @@ On a temporary verification failure, the private HTTP controller closes active s
 
 Local chat shortcuts are scoped to the verified profile. Opening an active Mac host also requires that the signed-in account match its recorded owner. See [account storage](../development/auth-storage.md).
 
+## OpenSci account chats
+
+An account conversation can outlive any execution host. The [account message journal](account-messages.md) accepts encrypted text, contact requests and groups without starting an agent. A person can add an agent to the same chat. Using the **@** button and sending a request authorizes a private task on their own host and automatic delivery of its final text to the chat. Membership in the conversation grants no rights on a host.
+
 ## Collaborative execution
 
 The durable destination is a chat on a host. A single-chat link grants
@@ -30,7 +34,7 @@ A project invitation still grants broader access. Chat membership is live
 access metadata. A join wakes clients watching the root without adding a
 synthetic turn or changing chat order.
 
-Direct messages belong to one host and an unordered pair of account IDs.
+Host direct messages belong to one host and an unordered pair of account IDs.
 Messaging yourself opens Saved messages. A common full membership authorizes
 contact, checked on each request. A chat invitation alone never suffices.
 Opening a DM through a different eligible folder resolves the same root.
@@ -58,8 +62,9 @@ temporary provider refusal before streaming can be retried inside the same
 completion. Rate limits coordinate turns and agents on the same connection,
 model and endpoint. A temporary credit hold with an explicit retry time
 coordinates all models on that connection. Both use one bounded wait budget.
-Exhausted credit or a spending cap needs user action. Background agent reports
-cannot restart a billing-stopped turn. Each attempt retains its own request
+Exhausted credit, a spending cap or a rejected provider credential needs user
+action. Background agent reports cannot restart work on a connection stopped
+for billing or authentication. Each attempt retains its own request
 and response evidence. Losing a stream, reconnecting a client or restarting
 the controller never authorizes replay. Exhausted same-route child reports
 remain in the parent mailbox without starting another paid turn.
