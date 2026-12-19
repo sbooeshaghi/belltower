@@ -2087,8 +2087,8 @@ impl SqliteSessionStore {
             return Ok(ContinuationClaim::Stale);
         }
         let message: RelatedSessionMessage = serde_json::from_str(&message_json)?;
-        // A late sibling report must not restart paid work after a billing
-        // stop, including after restart. Keep it pending for an explicit turn.
+        // Late reports stay pending while the connection needs attention,
+        // including across a restart. An explicit turn can resume the work.
         let stopped = tx.query_row(
             "SELECT t.finish_reason, old.connection_id = current.connection_id
              FROM turn_projection t
@@ -2102,10 +2102,8 @@ impl SqliteSessionStore {
             |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, bool>(1)?)),
         ).optional().map_err(storage_error)?;
         if let Some((Some(code), true)) = stopped
-            && matches!(
-                bt_core::ProviderLimit::from_code(&code),
-                Some(bt_core::ProviderLimit::Billing | bt_core::ProviderLimit::CreditWait)
-            )
+            && bt_core::ProviderLimit::from_code(&code)
+                .is_some_and(bt_core::ProviderLimit::connection_wide)
         {
             return Ok(ContinuationClaim::Busy);
         }

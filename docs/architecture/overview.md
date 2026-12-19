@@ -58,8 +58,9 @@ temporary provider refusal before streaming can be retried inside the same
 completion. Rate limits coordinate turns and agents on the same connection,
 model and endpoint. A temporary credit hold with an explicit retry time
 coordinates all models on that connection. Both use one bounded wait budget.
-Exhausted credit or a spending cap needs user action. Background agent reports
-cannot restart a billing-stopped turn. Each attempt retains its own request
+Exhausted credit, a spending cap or a rejected provider credential needs user
+action. Background agent reports cannot restart work on a connection stopped
+for billing or authentication. Each attempt retains its own request
 and response evidence. Losing a stream, reconnecting a client or restarting
 the controller never authorizes replay. Exhausted same-route child reports
 remain in the parent mailbox without starting another paid turn.

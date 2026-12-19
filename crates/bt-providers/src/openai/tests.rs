@@ -16,6 +16,28 @@ use tokio::net::TcpListener;
 use url::Url;
 
 #[test]
+fn in_stream_401s_distinguish_expiry_without_disclosing_provider_text() {
+    for (event, expired) in [
+        (
+            json!({"error":{"code":401,"message":"API key expired."}}),
+            true,
+        ),
+        (
+            json!({"choices":[{"error":{"code":"401","message":"API key expired. PRIVATE"}}]}),
+            false,
+        ),
+    ] {
+        let error =
+            completion_chunks_from_sse_event(&event.to_string(), &mut Default::default(), None)
+                .unwrap_err();
+        assert_eq!(error.code(), "provider_authentication");
+        assert!(!error.retryable());
+        assert_eq!(error.to_string().contains("expired"), expired);
+        assert!(!error.to_string().contains("PRIVATE"));
+    }
+}
+
+#[test]
 fn in_stream_failures_report_only_the_status_and_never_finish_the_call() {
     for event in [
         json!({"error":{"code":502,"message":"PRIVATE"}}),

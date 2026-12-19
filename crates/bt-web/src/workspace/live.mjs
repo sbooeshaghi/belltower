@@ -201,7 +201,7 @@ export function providerWait(until, now = Date.now(), reason) {
 export function recoveryEvent(events, branch) {
   const last = events.findLast(e => e.branch_id === branch && (e.payload.TurnStarted || e.payload.TurnFinished
     || e.payload.SessionError || deferredFailure(e)));
-  return last && (['provider_busy', 'provider_credit_wait', 'provider_billing'].includes(last.payload.TurnFinished?.finish_reason) || deferredFailure(last)) ? last.event_id : null;
+  return last && (['provider_busy', 'provider_credit_wait', 'provider_billing', 'provider_authentication'].includes(last.payload.TurnFinished?.finish_reason) || deferredFailure(last)) ? last.event_id : null;
 }
 
 function deferredFailure(event) {

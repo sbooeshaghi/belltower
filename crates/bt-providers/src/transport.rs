@@ -133,7 +133,14 @@ pub(crate) fn stream_sse(
             let mut offset = 0_u64;
             let mut error_preview = Vec::new();
             while let Some(chunk) = bytes.next().await {
-                let chunk = chunk.map_err(|error| provider_error(error, "reading the response body"))?;
+                let chunk = chunk.map_err(|error| {
+                    // A truncated explanation cannot undo an explicit refusal.
+                    if status == reqwest::StatusCode::UNAUTHORIZED {
+                        crate::recovery::authentication_error(&Value::Null)
+                    } else {
+                        provider_error(error, "reading the response body")
+                    }
+                })?;
                 yield SseItem::Evidence(evidence(json!({"kind":"http_response_bytes", "version":1, "attempt":index + 1,
                     "offset":offset, "bytes":chunk.as_ref()})));
                 offset += chunk.len() as u64;
@@ -256,6 +263,34 @@ mod tests {
                 _
             )))
         ));
+    }
+
+    #[tokio::test]
+    async fn a_truncated_401_still_stops_for_authentication() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            assert!(socket.read(&mut [0; 4096]).await.unwrap() > 0);
+            socket.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 128\r\nRetry-After: 0\r\n\r\nPRIVATE").await.unwrap();
+            socket.shutdown().await.unwrap();
+        });
+        let mut stream = stream_sse(
+            Arc::default(),
+            reqwest::Client::new().post(url),
+            json!({"model":"fixture"}),
+        );
+        let error = loop {
+            if let Err(error) = stream.next().await.unwrap() {
+                break error;
+            }
+        };
+        server.await.unwrap();
+        assert_eq!(error.code(), "provider_authentication");
+        assert!(!error.retryable());
+        assert!(!error.to_string().contains("expired"));
+        assert!(!error.to_string().contains("PRIVATE"));
     }
 
     #[tokio::test]

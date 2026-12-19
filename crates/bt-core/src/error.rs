@@ -47,6 +47,7 @@ pub enum ProviderLimit {
     Busy,
     CreditWait,
     Billing,
+    Authentication,
 }
 
 impl ProviderLimit {
@@ -55,17 +56,28 @@ impl ProviderLimit {
             Self::Busy => "provider_busy",
             Self::CreditWait => "provider_credit_wait",
             Self::Billing => "provider_billing",
+            Self::Authentication => "provider_authentication",
         }
     }
 
     pub fn from_code(code: &str) -> Option<Self> {
-        [Self::Busy, Self::CreditWait, Self::Billing]
-            .into_iter()
-            .find(|limit| limit.code() == code)
+        [
+            Self::Busy,
+            Self::CreditWait,
+            Self::Billing,
+            Self::Authentication,
+        ]
+        .into_iter()
+        .find(|limit| limit.code() == code)
     }
 
     pub fn error(self, message: impl Into<String>) -> BelltowerError {
         BelltowerError::ProviderLimit(self, message.into())
+    }
+
+    /// Other models on this connection use the same credentials and credit.
+    pub const fn connection_wide(self) -> bool {
+        !matches!(self, Self::Busy)
     }
 }
 
@@ -188,7 +200,10 @@ impl BelltowerError {
             | Self::Runtime(_) => true,
             Self::ProviderCatalogHttp(status) => *status >= 500 || *status == 429,
             Self::ProviderCatalogUnreachable => true,
-            Self::NotFound(_) | Self::ProviderLimit(ProviderLimit::Billing, _) => false,
+            Self::NotFound(_)
+            | Self::ProviderLimit(ProviderLimit::Billing | ProviderLimit::Authentication, _) => {
+                false
+            }
             Self::Io(_) | Self::InvalidState(_) | Self::JournalInUse(_) => true,
             Self::Config(_)
             | Self::Auth(_)

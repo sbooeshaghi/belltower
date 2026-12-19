@@ -437,6 +437,8 @@ async function start() {
   const mode = await response.json();
   const hosted = mode.hosted;
   const textOnly = Boolean(hosted?.text_only);
+  const manageKeys = (hosted ? hosted.account.can_manage_provider_keys : mode.desktop)
+    ? () => openSettings('keys') : null;
   const guest = Boolean(hosted?.chat_only);
   if (guest && location.hash === '#new-chat') history.replaceState(null, '', location.pathname+location.search);
   let clearedWorkspaceDrafts = false;
@@ -3140,7 +3142,7 @@ async function start() {
     }
     if (block.type === 'finish') {
       if (block.status === 'completed') return document.createDocumentFragment();
-      const label = {awaiting_approval:'Waiting for approval',
+      const label = event.payload.TurnFinished.finish_reason === 'provider_authentication' ? 'Agent stopped' : {awaiting_approval:'Waiting for approval',
         awaiting_input:'Waiting for input', failed:'Turn failed', cancelled:'Turn cancelled'}[block.status] || block.status;
       const node = element('p', null, 'finish');
       node.append(document.createTextNode(`${label} · `), time(event));
@@ -3332,7 +3334,10 @@ async function start() {
         prior, activeHit ? focus.id : undefined);
       if (!node.dataset) return node;
       if (id && id === recovery) {
-        node.append(button('Continue', () => {
+        const actions = element('span', null, 'recovery-actions');
+        if (block.event.payload.TurnFinished?.finish_reason === 'provider_authentication') {
+          if (manageKeys) actions.append(button('Manage API keys', manageKeys, 'control'));
+        } else actions.append(button('Continue', () => {
           if (selected.activeTurn || selected.queueHead || selected.reply.sending) return;
           // Do not send an existing draft, attachment or uncertain prior post.
           if (!input.value && !selected.reply.attachment && !selected.reply.pendingPost) {
@@ -3341,7 +3346,9 @@ async function start() {
             $('composer').requestSubmit();
           }
           input.focus();
-        }, 'text-button'), button('Choose provider', () => $('change-model').click(), 'text-button'));
+        }, 'text-button'));
+        actions.append(button('Choose provider', () => $('change-model').click(), 'text-button'));
+        node.append(actions);
       }
       node.dataset.record = record;
       if (id) {
@@ -3479,7 +3486,7 @@ async function start() {
   };
   const chooseDraftModel = bindModelPicker({live, hosted, sessions, currentView:() => selected, mainSession:() => root, select, drawModel,
     refreshProviders:hosted?.account.can_manage_provider_keys ? () => loadConnections(true) : null,
-    manageKeys:mode.desktop || hosted?.account.can_manage_provider_keys ? () => openSettings('keys') : null});
+    manageKeys});
   document.addEventListener('pointerdown',event => {
     if (!$('task-people').contains(event.target)) $('task-people').open = false;
   });

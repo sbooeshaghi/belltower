@@ -457,7 +457,7 @@ impl BelltowerRuntime {
         if child.connection_id != parent.connection_id {
             return Ok(false);
         }
-        if limit != bt_core::ProviderLimit::Busy {
+        if limit.connection_wide() {
             return Ok(true);
         }
         if child.provider_endpoint != parent.provider_endpoint {

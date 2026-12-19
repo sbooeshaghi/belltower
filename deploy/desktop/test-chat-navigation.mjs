@@ -529,8 +529,30 @@ try {
       assert.deepEqual((await answer).postDataJSON(),{call_id:'question',request_seq:pending[0].seq_id,participant:subject,response:'C7'});
     }
   }
+  // An authentication refusal leaves the conversation in place. Only the
+  // host owner can manage its key. No recovery action should post a message.
+  pending = history({TurnStarted:{turn_id:turn}},
+    {SessionError:{code:'provider_authentication',message:'The model provider’s API key expired (401). The host owner needs to replace it before the agent can reply.'}},
+    {TurnFinished:{status:'failed',finish_reason:'provider_authentication'}});
+  const postCount = posts.length;
+  for (const person of ['alice',owner]) {
+    subject = person;
+    await open(host,first,labChat);
+    const thread = page.locator('#thread');
+    await thread.getByText(/API key expired/).waitFor();
+    await thread.getByText(/Agent stopped/).waitFor();
+    await thread.getByRole('button',{name:'Choose provider'}).waitFor();
+    assert.equal(await thread.getByRole('button',{name:'Continue'}).count(),0);
+    const manage = thread.getByRole('button',{name:'Manage API keys'});
+    if (person === owner) {
+      await manage.click();
+      await page.locator('#settings-keys').waitFor();
+      await page.locator('#leave-settings').click();
+      await thread.getByText(/API key expired/).waitFor();
+    } else assert.equal(await manage.count(),0);
+  }
+  assert.equal(posts.length,postCount);
   pending = [];
-  subject = owner;
   readiness = 'missing_auth';
   await open(host,first,labChat);
   await page.locator('#change-model').click();

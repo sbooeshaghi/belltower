@@ -411,7 +411,7 @@ test('the host deadline drives a countdown and only the latest paused turn offer
   assert.equal(providerWait(32001, 1), 'Provider busy · retrying in 32s');
   assert.equal(providerWait(32001, 32002), 'Waiting for provider');
   assert.equal(providerWait(120001, 1, 'provider_credit_wait'), 'Waiting for credits to settle · retrying in 120s');
-  for (const reason of ['provider_credit_wait', 'provider_billing']) {
+  for (const reason of ['provider_credit_wait', 'provider_billing', 'provider_authentication']) {
     const end = {event_id:'paused', branch_id:1, payload:{TurnFinished:{finish_reason:reason}}};
     assert.equal(recoveryEvent([end], 1), 'paused');
     assert.equal(recoveryEvent([end, {branch_id:1,payload:{TurnStarted:{}}}], 1), null);

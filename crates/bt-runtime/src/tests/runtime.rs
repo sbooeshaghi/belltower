@@ -9696,7 +9696,7 @@ async fn provider_sees_one_child_final_across_wake_active_delivery_and_reopen() 
 
 #[test]
 fn provider_limits_recover_wait_and_settle_once_without_a_same_scope_wake() {
-    use bt_core::ProviderLimit::{Billing, Busy, CreditWait};
+    use bt_core::ProviderLimit::{Authentication, Billing, Busy, CreditWait};
     for (limit, different_model, restart) in [
         (Busy, false, false),
         (Busy, false, true),
@@ -9705,8 +9705,10 @@ fn provider_limits_recover_wait_and_settle_once_without_a_same_scope_wake() {
         (CreditWait, false, false),
         (Billing, true, false),
         (Billing, true, true),
+        (Authentication, true, false),
+        (Authentication, true, true),
     ] {
-        let wait = if limit == Billing { CreditWait } else { limit };
+        let wait = if limit == Busy { Busy } else { CreditWait };
         let config = BelltowerConfig::from_embedded().unwrap();
         let file = NamedTempFile::new().unwrap();
         let runtime = BelltowerRuntime::open(config.clone(), file.path()).unwrap();
@@ -9803,10 +9805,10 @@ fn provider_limits_recover_wait_and_settle_once_without_a_same_scope_wake() {
         )
         .unwrap_err();
         assert_eq!(error.code(), wait.code());
-        let error = if limit == Billing {
-            Billing.error("Check provider credits.")
-        } else {
-            error
+        let error = match limit {
+            Authentication => Authentication.error("Check the provider credentials."),
+            Billing => Billing.error("Check provider credits."),
+            _ => error,
         };
         let wakes = different_model && limit == Busy;
         if restart {
